@@ -220,8 +220,39 @@ app.post('/api/estimated', (req, res) => {
             INSERT INTO estimated_expenses (date, amount, direction, category, subcategory, note, description)
             VALUES (?, ?, ?, ?, ?, ?, ?)
         `);
-        const info = stmt.run(date, amount, direction, category || getDefaultCategory(db, direction), subcategory || null, note || null, description);
+        const err = validateEstimate({ date, amount, direction });
+        if (err) return res.status(400).json({ error: err });
+        const info = stmt.run(date, parseFloat(amount), direction, category || getDefaultCategory(db, direction), subcategory || null, note || null, description || null);
         res.json({ id: info.lastInsertRowid });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+const validateEstimate = (e, partial = false) => {
+    if ((!partial || e.date !== undefined) && !/^\d{4}-\d{2}-\d{2}$/.test(e.date || '')) return 'Data non valida';
+    if ((!partial || e.amount !== undefined) && !(parseFloat(e.amount) > 0)) return "L'importo deve essere maggiore di zero";
+    if ((!partial || e.direction !== undefined) && !['IN', 'OUT'].includes(e.direction)) return 'Tipo non valido';
+    return null;
+};
+
+// Edit an estimate: only whitelisted fields; changing type or category resets what no longer fits
+app.put('/api/estimated/:id', (req, res) => {
+    try {
+        const current = db.prepare('SELECT * FROM estimated_expenses WHERE id = ?').get(req.params.id);
+        if (!current) return res.status(404).json({ error: 'Stima non trovata' });
+        const allowed = ['date', 'amount', 'direction', 'category', 'subcategory', 'note', 'description'];
+        const upd = {};
+        for (const k of allowed) if (req.body[k] !== undefined) upd[k] = req.body[k] === '' ? null : req.body[k];
+        const err = validateEstimate(upd, true);
+        if (err) return res.status(400).json({ error: err });
+        if (upd.amount !== undefined) upd.amount = parseFloat(upd.amount);
+        const next = { ...current, ...upd };
+        // Category must exist for the direction, otherwise use the default one
+        const catOk = next.category && db.prepare('SELECT 1 FROM categories WHERE name = ? AND direction = ?').get(next.category, next.direction);
+        if (!catOk) { upd.category = getDefaultCategory(db, next.direction); upd.subcategory = null; }
+        else if (upd.category !== undefined && upd.category !== current.category && upd.subcategory === undefined) upd.subcategory = null;
+        const keys = Object.keys(upd);
+        if (keys.length) db.prepare(`UPDATE estimated_expenses SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map(k => upd[k]), req.params.id);
+        res.json(db.prepare('SELECT * FROM estimated_expenses WHERE id = ?').get(req.params.id));
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -519,7 +550,12 @@ app.get('/api/summary', (req, res) => {
             : 1;
 
         const avgIncome = stipendioTotal / incomeMonths;
-        const avgNormalExpense = normalExpensesTotal / expenseMonths;
+        // Yearly recurring expenses are projected in their billing month: take their monthly share out of
+        // the historical average (only those below the threshold are in it) so they are not counted twice
+        const yearlyShareInAvg = allRecurring
+            .filter(r => r.frequency === 'yearly' && r.amount < largeThreshold)
+            .reduce((acc, r) => acc + r.amount / 12, 0);
+        const avgNormalExpense = Math.max(0, normalExpensesTotal / expenseMonths - yearlyShareInAvg);
 
         let balance = 0;
         if (historyRaw.length > 0) {
@@ -582,11 +618,14 @@ app.get('/api/summary', (req, res) => {
                 continue;
             }
 
-            runningProjectedBalance += (avgIncome - avgNormalExpense) + manualEstimateDelta - monthlySavingsAllocation;
+            const yearlyDue = allRecurring.filter(r => r.frequency === 'yearly' && isRecurringDue(r, monthStr)).reduce((acc, r) => acc + r.amount, 0);
+            runningProjectedBalance += (avgIncome - avgNormalExpense) - yearlyDue + manualEstimateDelta - monthlySavingsAllocation;
             futureMonths.push({
                 month: monthStr + " (Stima)",
                 income: avgIncome,
-                expenses: avgNormalExpense,
+                expenses: avgNormalExpense + yearlyDue,
+                yearlyRecurring: yearlyDue,
+                estimatesDelta: manualEstimateDelta,
                 balance: null,
                 projectedBalance: runningProjectedBalance,
                 isFuture: true
