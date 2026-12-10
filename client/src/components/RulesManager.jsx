@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Wand2, Plus, Trash2, Edit2, Save, X, FlaskConical, RefreshCcw, ChevronDown, ChevronRight } from 'lucide-react';
 
-const api = async (url, method = 'GET', body) => {
+export const api = async (url, method = 'GET', body) => {
     const res = await fetch(url, {
         method,
         headers: body ? { 'Content-Type': 'application/json' } : undefined,
@@ -12,14 +12,14 @@ const api = async (url, method = 'GET', body) => {
     return data;
 };
 
-const MATCH_LABELS = { contains: 'contiene', starts: 'inizia con', exact: 'uguale a', regex: 'regex' };
+export const MATCH_LABELS = { contains: 'contiene', starts: 'inizia con', exact: 'uguale a', regex: 'regex' };
 
-const emptyRule = () => ({
+export const emptyRule = () => ({
     pattern: '', match_type: 'contains', direction: 'OUT', amount_min: '', amount_max: '',
     category_id: '', subcategory_id: '', name: '', note: '', priority: 100, enabled: 1
 });
 
-function RuleForm({ initial, categories, rules, onSave, onCancel, parentOptions }) {
+export function RuleForm({ initial, categories, rules, onSave, onCancel, parentOptions }) {
     const [r, setR] = useState({ ...emptyRule(), ...initial });
     const [preview, setPreview] = useState(null);
     const parent = r.parent_id ? rules.find(x => x.id === Number(r.parent_id)) : null;
@@ -129,20 +129,23 @@ function RuleForm({ initial, categories, rules, onSave, onCancel, parentOptions 
     );
 }
 
-export default function RulesManager({ categories, rules, onChange, draft, clearDraft }) {
+// mode 'full' = global list + tools; 'tools' = only test box and re-apply (used by the per-category screen)
+export default function RulesManager({ categories, rules, onChange, draft, clearDraft, mode = 'full', onEditRule, currentCategory, initialTest }) {
     const [editing, setEditing] = useState(null); // 'new' | rule id
     const [newInitial, setNewInitial] = useState(null);
     const [parentOptions, setParentOptions] = useState([]);
     const [expanded, setExpanded] = useState({});
     const [filter, setFilter] = useState('');
     const [test, setTest] = useState({ text: '', direction: 'OUT', amount: '' });
+    // Prefill the test box from outside (e.g. "Crea regola" from a movement in the per-category screen)
+    useEffect(() => { if (initialTest && initialTest.text) setTest(t => ({ ...t, ...initialTest })); }, [initialTest]);
     const [testResult, setTestResult] = useState(null);
     const [apply, setApply] = useState({ scope: 'all', overwriteManual: false, dateFrom: '', dateTo: '', fields: ['category', 'subcategory', 'name', 'note'] });
     const [applyPreview, setApplyPreview] = useState(null);
     const [busy, setBusy] = useState(false);
 
     useEffect(() => {
-        if (draft) {
+        if (draft && mode === 'full') {
             const { raw_text, ...fields } = draft;
             const text = raw_text || draft.pattern || '';
             setTest({ text, direction: draft.direction || 'OUT', amount: '' });
@@ -196,7 +199,9 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
         if (!dryRun && !window.confirm(`Aggiornare ${applyPreview?.changed ?? ''} movimenti con le regole attuali?`)) return;
         setBusy(true);
         try {
-            const res = await api('/api/rules/apply', 'POST', { ...apply, dryRun });
+            const body = { ...apply, dryRun };
+            if (apply.onlyCategory && currentCategory) body.category = { name: currentCategory.name, direction: currentCategory.direction };
+            const res = await api('/api/rules/apply', 'POST', body);
             setApplyPreview(dryRun ? res : null);
             if (!dryRun) alert(`Aggiornati ${res.changed} movimenti.`);
         } catch (err) { alert(err.message); }
@@ -258,6 +263,7 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
+            {mode === 'full' && (
             <div className="glass-panel" style={{ padding: '2rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
@@ -298,6 +304,7 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                     </table>
                 </div>
             </div>
+            )}
 
             <div className="glass-panel" style={{ padding: '2rem' }}>
                 <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}><FlaskConical size={20} /> Prova una descrizione</h3>
@@ -340,7 +347,7 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                                         <td>{m.category_name || '—'}{m.subcategory_name ? ` › ${m.subcategory_name}` : ''}</td>
                                         <td style={{ textAlign: 'right' }}>
                                             {!m.enabled && <button className="btn btn-secondary btn-sm" onClick={async () => { await toggle(m); runTest(); }}>Attiva</button>}
-                                            <button className="btn-icon" title="Modifica" onClick={() => { setEditing(m.id); if (m.parent_id) setExpanded(e => ({ ...e, [m.parent_id]: true })); }}><Edit2 size={14} /></button>
+                                            <button className="btn-icon" title="Modifica" onClick={() => { if (onEditRule) return onEditRule(m); setEditing(m.id); if (m.parent_id) setExpanded(e => ({ ...e, [m.parent_id]: true })); }}><Edit2 size={14} /></button>
                                         </td>
                                     </tr>
                                 ))}
@@ -369,6 +376,12 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                         <div><label className="field-label">Dal</label><input type="date" value={apply.dateFrom} onChange={e => setApply({ ...apply, dateFrom: e.target.value })} /></div>
                         <div><label className="field-label">Al</label><input type="date" value={apply.dateTo} onChange={e => setApply({ ...apply, dateTo: e.target.value })} /></div>
                     </>}
+                    {currentCategory && (
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem' }}>
+                            <input type="checkbox" checked={!!apply.onlyCategory} onChange={e => setApply({ ...apply, onlyCategory: e.target.checked })} />
+                            Solo "{currentCategory.name}"
+                        </label>
+                    )}
                     <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.9rem' }}>
                         <input type="checkbox" checked={apply.overwriteManual} onChange={e => setApply({ ...apply, overwriteManual: e.target.checked })} />
                         Sovrascrivi anche modifiche manuali

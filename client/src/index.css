@@ -503,3 +503,7 @@ input[type="radio"] {
   padding: 0;
   accent-color: var(--accent-blue);
 }
+
+/* Categorie e regole: master/detail */
+.cat-rules-grid { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+@media (max-width: 900px) { .cat-rules-grid { grid-template-columns: minmax(0, 1fr); } }

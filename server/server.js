@@ -678,10 +678,16 @@ app.get('/api/categories', (req, res) => {
         const categories = db.prepare('SELECT * FROM categories ORDER BY direction DESC, name ASC').all();
         const subs = db.prepare('SELECT * FROM subcategories ORDER BY name ASC').all();
         const rules = loadRules(db, { onlyEnabled: false });
+        // Movement counts per category / subcategory (category names can repeat across directions)
+        const counts = db.prepare('SELECT direction, type, subcategory, COUNT(*) AS n FROM transactions GROUP BY direction, type, subcategory').all();
+        const countFor = (cat, sub) => counts
+            .filter(c => c.direction === cat.direction && c.type === cat.name && (sub === undefined || c.subcategory === sub))
+            .reduce((t, c) => t + c.n, 0);
         res.json(categories.map(cat => ({
             ...cat,
-            subcategories: subs.filter(s => s.category_id === cat.id),
-            rules_count: rules.filter(r => r.category_id === cat.id).length
+            subcategories: subs.filter(s => s.category_id === cat.id).map(s => ({ ...s, tx_count: countFor(cat, s.name) })),
+            rules_count: rules.filter(r => r.category_id === cat.id).length,
+            tx_count: countFor(cat)
         })));
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -895,6 +901,57 @@ app.post('/api/rules/test', (req, res) => {
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// Per-rule statistics over all movements: how many it matches, how many it actually classifies (wins)
+// and, for the others, which rule wins instead. Used to spot conflicts between rules.
+app.get('/api/rules/stats', (req, res) => {
+    try {
+        const all = loadRules(db, { onlyEnabled: false });
+        const enabled = loadRules(db, { onlyEnabled: true });
+        const byId = new Map(all.map(r => [r.id, r]));
+        const stats = {};
+        for (const r of all) stats[r.id] = { matched: 0, won: 0, lost: {} };
+        const rows = db.prepare('SELECT direction, amount, description, raw_description FROM transactions').all();
+        for (const t of rows) {
+            const tx = { text: t.raw_description || t.description, direction: t.direction, amount: t.amount };
+            const win = resolveRules(enabled, tx);
+            const mainMatch = new Map();
+            for (const r of all) {
+                let m;
+                if (!r.parent_id) { m = ruleMatches(r, tx); mainMatch.set(r.id, m); }
+                else {
+                    if (!mainMatch.has(r.parent_id)) mainMatch.set(r.parent_id, byId.get(r.parent_id) ? ruleMatches(byId.get(r.parent_id), tx) : false);
+                    m = mainMatch.get(r.parent_id) && ruleMatches(r, tx);
+                }
+                if (!m) continue;
+                const st = stats[r.id];
+                st.matched++;
+                let winner = null;
+                if (!r.parent_id) {
+                    if (win && win.main.id === r.id) { st.won++; continue; }
+                    winner = win ? win.main.id : null;
+                } else {
+                    if (win && win.sub && win.sub.id === r.id) { st.won++; continue; }
+                    winner = win ? (win.main.id === r.parent_id ? (win.sub ? win.sub.id : null) : win.main.id) : null;
+                }
+                const key = winner ?? 'none';
+                st.lost[key] = (st.lost[key] || 0) + 1;
+            }
+        }
+        const out = {};
+        for (const [id, st] of Object.entries(stats)) {
+            out[id] = {
+                matched: st.matched,
+                won: st.won,
+                lostTo: Object.entries(st.lost).map(([wid, count]) => {
+                    const w = wid === 'none' ? null : byId.get(Number(wid));
+                    return { rule_id: w ? w.id : null, pattern: w ? w.pattern : null, category_name: w ? w.category_name : null, parent_id: w ? w.parent_id : null, count };
+                }).sort((a, b) => b.count - a.count)
+            };
+        }
+        res.json({ total: rows.length, rules: out });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // Count movements matched by a (possibly unsaved) rule
 app.post('/api/rules/preview-match', (req, res) => {
     try {
@@ -922,7 +979,8 @@ app.post('/api/rules/preview-match', (req, res) => {
  */
 app.post('/api/rules/apply', (req, res) => {
     try {
-        const { scope = 'all', dateFrom, dateTo, overwriteManual = false, dryRun = true } = req.body;
+        const { scope = 'all', dateFrom, dateTo, overwriteManual = false, dryRun = true, category } = req.body;
+        // Optional: only movements that are in, or would move into, one category ({ name, direction })
         const fields = Array.isArray(req.body.fields) && req.body.fields.length ? req.body.fields : ['category', 'subcategory', 'name', 'note'];
         let q = 'SELECT * FROM transactions WHERE 1=1';
         const params = [];
@@ -947,6 +1005,7 @@ app.post('/api/rules/apply', (req, res) => {
                 description: fields.includes('name') && f.name ? f.name : t.description,
                 note: fields.includes('note') && f.note ? f.note : t.note
             };
+            if (category && category.name && !(t.direction === category.direction && (t.type === category.name || next.type === category.name))) continue;
             const changed = next.type !== t.type || (next.subcategory || null) !== (t.subcategory || null) || next.description !== t.description || (next.note || null) !== (t.note || null);
             if (changed || t.rule_id !== c.rule_id) {
                 changes.push({ id: t.id, date: t.date, amount: t.amount, direction: t.direction, raw_description: t.raw_description, before: { type: t.type, subcategory: t.subcategory, description: t.description, note: t.note }, after: next, rule_id: c.rule_id, changed });
