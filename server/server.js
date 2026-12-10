@@ -3,7 +3,7 @@ import cors from 'cors';
 import bodyParser from 'body-parser';
 import db from './db.js';
 import registerSplitRoutes from './splitRoutes.js';
-import { loadRules, classify, getDefaultCategory, ruleMatches, isValidRegex, defaultName } from './rules.js';
+import { loadRules, classify, resolveRules, getDefaultCategory, ruleMatches, isValidRegex, defaultName } from './rules.js';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 import path from 'path';
@@ -801,7 +801,7 @@ app.delete('/api/subcategories/:id', (req, res) => {
 });
 
 // Rules
-const RULE_FIELDS = ['pattern', 'match_type', 'direction', 'amount_min', 'amount_max', 'category_id', 'subcategory_id', 'name', 'note', 'priority', 'enabled'];
+const RULE_FIELDS = ['parent_id', 'pattern', 'match_type', 'direction', 'amount_min', 'amount_max', 'category_id', 'subcategory_id', 'name', 'note', 'priority', 'enabled'];
 const normalizeRule = (body) => {
     const r = {};
     for (const f of RULE_FIELDS) {
@@ -809,7 +809,7 @@ const normalizeRule = (body) => {
         let v = body[f];
         if (v === '') v = null;
         if (['amount_min', 'amount_max'].includes(f) && v !== null) v = parseFloat(v);
-        if (['category_id', 'subcategory_id', 'priority'].includes(f) && v !== null) v = parseInt(v);
+        if (['category_id', 'subcategory_id', 'priority', 'parent_id'].includes(f) && v !== null) v = parseInt(v);
         if (f === 'enabled') v = v ? 1 : 0;
         r[f] = v;
     }
@@ -820,7 +820,20 @@ const validateRule = (r, partial = false) => {
         if (!r.pattern || !r.pattern.toString().trim()) return 'Il testo da cercare è obbligatorio';
     }
     if (r.match_type === 'regex' && r.pattern && !isValidRegex(r.pattern)) return 'Espressione regolare non valida';
-    if (!partial && !r.category_id && !r.name && !r.note) return 'La regola deve assegnare almeno categoria, nome o nota';
+    if (!partial && !r.category_id && !r.subcategory_id && !r.name && !r.note) return 'La regola deve assegnare almeno categoria, sottocategoria, nome o nota';
+    return null;
+};
+
+// Sub-rules: only one level, and they inherit the direction of the main rule
+const checkParent = (r, selfId = null) => {
+    if (r.parent_id === undefined || r.parent_id === null) return null;
+    if (selfId && Number(r.parent_id) === Number(selfId)) return 'Una regola non può essere sottoregola di se stessa';
+    const parent = db.prepare('SELECT * FROM rules WHERE id = ?').get(r.parent_id);
+    if (!parent) return 'Regola principale non trovata';
+    if (parent.parent_id) return 'Le sottoregole non possono avere a loro volta sottoregole';
+    if (selfId && db.prepare('SELECT 1 FROM rules WHERE parent_id = ?').get(selfId)) return 'Questa regola ha già delle sottoregole: non può diventare una sottoregola';
+    const parentDir = parent.direction || db.prepare('SELECT direction FROM categories WHERE id = ?').get(parent.category_id)?.direction || null;
+    r.direction = parentDir;
     return null;
 };
 
@@ -832,7 +845,7 @@ app.get('/api/rules', (req, res) => {
 app.post('/api/rules', (req, res) => {
     try {
         const r = normalizeRule(req.body);
-        const error = validateRule(r);
+        const error = validateRule(r) || checkParent(r);
         if (error) return res.status(400).json({ error });
         if (r.priority === undefined || r.priority === null) r.priority = 100;
         const keys = Object.keys(r);
@@ -845,7 +858,7 @@ app.post('/api/rules', (req, res) => {
 app.put('/api/rules/:id', (req, res) => {
     try {
         const r = normalizeRule(req.body);
-        const error = validateRule(r, true);
+        const error = validateRule(r, true) || checkParent(r, req.params.id);
         if (error) return res.status(400).json({ error });
         const keys = Object.keys(r);
         if (keys.length) db.prepare(`UPDATE rules SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map(k => r[k]), req.params.id);
@@ -856,8 +869,8 @@ app.put('/api/rules/:id', (req, res) => {
 
 app.delete('/api/rules/:id', (req, res) => {
     try {
-        db.prepare('DELETE FROM rules WHERE id = ?').run(req.params.id);
-        db.prepare('UPDATE transactions SET rule_id = NULL WHERE rule_id = ?').run(req.params.id);
+        db.prepare('DELETE FROM rules WHERE id = ?').run(req.params.id); // sub-rules are deleted too (cascade)
+        db.prepare('UPDATE transactions SET rule_id = NULL WHERE rule_id IS NOT NULL AND rule_id NOT IN (SELECT id FROM rules)').run();
         invalidateRules();
         res.json({ success: true });
     } catch (err) { res.status(500).json({ error: err.message }); }
@@ -869,9 +882,15 @@ app.post('/api/rules/test', (req, res) => {
         const { text, direction, amount } = req.body;
         const result = classifyTx(text || '', direction || 'OUT', parseFloat(amount) || 0);
         const rule = result.rule_id ? getRules().find(r => r.id === result.rule_id) : null;
-        // Every rule that matches (disabled ones too), in evaluation order, to explain the result
-        const matches = loadRules(db, { onlyEnabled: false })
-            .filter(r => ruleMatches(r, { text: text || '', direction: direction || 'OUT', amount: parseFloat(amount) || 0 }));
+        // Every rule that matches (disabled ones too), in evaluation order, to explain the result:
+        // main rules first, each followed by its matching sub-rules
+        const tx = { text: text || '', direction: direction || 'OUT', amount: parseFloat(amount) || 0 };
+        const all = loadRules(db, { onlyEnabled: false });
+        const matches = [];
+        for (const m of all.filter(r => !r.parent_id && ruleMatches(r, tx))) {
+            matches.push(m);
+            matches.push(...all.filter(r => r.parent_id === m.id && ruleMatches(r, tx)));
+        }
         res.json({ ...result, rule, matches });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -885,8 +904,14 @@ app.post('/api/rules/preview-match', (req, res) => {
             const c = db.prepare('SELECT direction FROM categories WHERE id = ?').get(r.category_id);
             r.category_direction = c?.direction;
         }
+        // A sub-rule only applies to movements matched by its main rule
+        const parent = r.parent_id ? loadRules(db, { onlyEnabled: false }).find(x => x.id === r.parent_id) : null;
+        if (parent) r.inherited_direction = parent.direction || parent.category_direction;
         const rows = db.prepare('SELECT id, date, amount, direction, type, description, raw_description FROM transactions').all();
-        const matched = rows.filter(t => ruleMatches(r, { text: t.raw_description || t.description, direction: t.direction, amount: t.amount }));
+        const matched = rows.filter(t => {
+            const tx = { text: t.raw_description || t.description, direction: t.direction, amount: t.amount };
+            return (!parent || ruleMatches(parent, tx)) && ruleMatches(r, tx);
+        });
         res.json({ count: matched.length, sample: matched.slice(0, 10) });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -914,13 +939,13 @@ app.post('/api/rules/apply', (req, res) => {
             const text = t.raw_description || t.description;
             const c = classify(db, rules, { text, direction: t.direction, amount: t.amount });
             if (!c.rule_id) continue; // only movements matched by a rule are touched
-            const rule = rules.find(r => r.id === c.rule_id);
-            // Only what the rule explicitly defines is overwritten; the rest stays as it is
+            // Only what the main rule / sub-rule explicitly define is overwritten; the rest stays as it is
+            const f = resolveRules(rules, { text, direction: t.direction, amount: t.amount }).fields;
             const next = {
-                type: fields.includes('category') && rule.category_name ? rule.category_name : t.type,
-                subcategory: fields.includes('subcategory') && rule.category_name ? (rule.subcategory_name || null) : t.subcategory,
-                description: fields.includes('name') && rule.name ? rule.name : t.description,
-                note: fields.includes('note') && rule.note ? rule.note : t.note
+                type: fields.includes('category') && f.category ? f.category : t.type,
+                subcategory: fields.includes('subcategory') && f.subcategory !== undefined ? (f.subcategory || null) : t.subcategory,
+                description: fields.includes('name') && f.name ? f.name : t.description,
+                note: fields.includes('note') && f.note ? f.note : t.note
             };
             const changed = next.type !== t.type || (next.subcategory || null) !== (t.subcategory || null) || next.description !== t.description || (next.note || null) !== (t.note || null);
             if (changed || t.rule_id !== c.rule_id) {

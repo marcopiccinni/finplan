@@ -233,7 +233,8 @@ export default function Transactions({ direction, title, globalFilters, setGloba
             category_id: cat ? cat.id : '',
             subcategory_id: sub ? sub.id : '',
             name: item.description || '',
-            note: item.note || ''
+            note: item.note || '',
+            raw_text: item.raw_description || item.description || ''
         });
     };
 

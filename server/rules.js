@@ -1,14 +1,32 @@
 // Classification rules: from a bank description assign category, subcategory, name and note.
 // Everything comes from the database (rules + categories); nothing is hardcoded here.
+//
+// Two levels:
+//  - main rules (parent_id NULL) are checked in order; the first enabled one that matches wins
+//  - its sub-rules (parent_id = main rule) are then checked in order; the first enabled one that
+//    matches overrides only the fields it defines (category, subcategory, name, note)
 
-export const loadRules = (db, { onlyEnabled = true } = {}) => db.prepare(`
-    SELECT r.*, c.name AS category_name, c.direction AS category_direction, s.name AS subcategory_name
-    FROM rules r
-    LEFT JOIN categories c ON c.id = r.category_id
-    LEFT JOIN subcategories s ON s.id = r.subcategory_id
-    ${onlyEnabled ? 'WHERE r.enabled = 1' : ''}
-    ORDER BY r.priority ASC, r.id ASC
-`).all();
+export const loadRules = (db, { onlyEnabled = true } = {}) => {
+    const rows = db.prepare(`
+        SELECT r.*, c.name AS category_name, c.direction AS category_direction, s.name AS subcategory_name,
+               p.pattern AS parent_pattern
+        FROM rules r
+        LEFT JOIN categories c ON c.id = r.category_id
+        LEFT JOIN subcategories s ON s.id = r.subcategory_id
+        LEFT JOIN rules p ON p.id = r.parent_id
+        ${onlyEnabled ? 'WHERE r.enabled = 1 AND (r.parent_id IS NULL OR p.enabled = 1)' : ''}
+        ORDER BY r.priority ASC, r.id ASC
+    `).all();
+    // Sub-rules inherit the direction of their main rule
+    const byId = new Map(rows.map(r => [r.id, r]));
+    for (const r of rows) {
+        if (r.parent_id) {
+            const p = byId.get(r.parent_id);
+            r.inherited_direction = p ? (p.direction || p.category_direction) : null;
+        }
+    }
+    return rows;
+};
 
 const regexCache = new Map();
 const getRegex = (pattern) => {
@@ -21,11 +39,13 @@ const getRegex = (pattern) => {
 
 export const isValidRegex = (pattern) => getRegex(pattern) !== null;
 
+export const ruleDirection = (rule) => (rule.parent_id && rule.inherited_direction) || rule.direction || rule.category_direction || null;
+
 export const ruleMatches = (rule, { text, direction, amount }) => {
-    const ruleDir = rule.direction || rule.category_direction;
+    const ruleDir = ruleDirection(rule);
     if (ruleDir && direction && ruleDir !== direction) return false;
-    if (rule.amount_min !== null && rule.amount_min !== undefined && amount < rule.amount_min) return false;
-    if (rule.amount_max !== null && rule.amount_max !== undefined && amount > rule.amount_max) return false;
+    if (rule.amount_min !== null && rule.amount_min !== undefined && rule.amount_min !== '' && amount < rule.amount_min) return false;
+    if (rule.amount_max !== null && rule.amount_max !== undefined && rule.amount_max !== '' && amount > rule.amount_max) return false;
 
     const hay = (text || '').toString().trim().toUpperCase();
     const needle = (rule.pattern || '').toString().trim().toUpperCase();
@@ -43,7 +63,34 @@ export const ruleMatches = (rule, { text, direction, amount }) => {
     }
 };
 
-export const findRule = (rules, tx) => rules.find(r => ruleMatches(r, tx)) || null;
+/**
+ * Find the main rule and (optionally) the sub-rule for a movement.
+ * Returns null or { main, sub, rule_id, fields } where fields are only what the rules explicitly set:
+ * { category, subcategory, name, note } (undefined = not set by any rule).
+ */
+export const resolveRules = (rules, tx) => {
+    const main = rules.find(r => !r.parent_id && ruleMatches(r, tx));
+    if (!main) return null;
+    const sub = rules.find(r => r.parent_id === main.id && ruleMatches(r, tx)) || null;
+    const fields = {};
+    const take = (r) => {
+        if (!r) return;
+        if (r.category_name) {
+            // A different category resets the subcategory inherited from the main rule
+            if (fields.category && fields.category !== r.category_name) fields.subcategory = null;
+            fields.category = r.category_name;
+            if (r.subcategory_name !== undefined && r.subcategory_name !== null) fields.subcategory = r.subcategory_name;
+            else if (r === main) fields.subcategory = null;
+        } else if (r.subcategory_name) {
+            fields.subcategory = r.subcategory_name;
+        }
+        if (r.name && r.name.trim()) fields.name = r.name.trim();
+        if (r.note && r.note.trim()) fields.note = r.note.trim();
+    };
+    take(main);
+    take(sub);
+    return { main, sub, rule_id: sub ? sub.id : main.id, fields };
+};
 
 export const defaultName = (text) => (text || '').toString().trim().replace(/\s+/g, ' ').substring(0, 50);
 
@@ -54,24 +101,27 @@ export const getDefaultCategory = (db, direction) => {
 };
 
 /**
- * Classify a movement. Returns { category, subcategory, name, note, rule_id }.
- * Rule fields left empty keep the defaults (category default of the direction, name from description).
+ * Classify a movement. Returns { category, subcategory, name, note, rule_id, main_rule_id }.
+ * Fields not set by any rule keep the defaults (default category of the direction, name from description).
  */
 export const classify = (db, rules, { text, direction, amount }) => {
-    const rule = findRule(rules, { text, direction, amount });
     const base = {
         category: getDefaultCategory(db, direction),
         subcategory: null,
         name: defaultName(text),
         note: null,
-        rule_id: null
+        rule_id: null,
+        main_rule_id: null
     };
-    if (!rule) return base;
+    const res = resolveRules(rules, { text, direction, amount });
+    if (!res) return base;
+    const f = res.fields;
     return {
-        category: rule.category_name || base.category,
-        subcategory: rule.subcategory_name || null,
-        name: rule.name && rule.name.trim() ? rule.name.trim() : base.name,
-        note: rule.note && rule.note.trim() ? rule.note.trim() : null,
-        rule_id: rule.id
+        category: f.category || base.category,
+        subcategory: f.subcategory || null,
+        name: f.name || base.name,
+        note: f.note || null,
+        rule_id: res.rule_id,
+        main_rule_id: res.main.id
     };
 };

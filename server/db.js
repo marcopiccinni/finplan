@@ -354,9 +354,15 @@ const migrations = {
     };
     addCol('recurring_expenses', "frequency TEXT NOT NULL DEFAULT 'monthly' CHECK(frequency IN ('monthly','yearly'))");
     addCol('recurring_expenses', 'month_of_year INTEGER');
+  },
+  13: (db) => {
+    console.log('Applying Migration 13: Sub-rules (rules.parent_id)');
+    try { db.exec('ALTER TABLE rules ADD COLUMN parent_id INTEGER REFERENCES rules(id) ON DELETE CASCADE'); }
+    catch (e) { if (!e.message.includes('duplicate column')) throw e; }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_rules_parent ON rules(parent_id)');
   }
 };
-const TARGET_VERSION = 12; // Increment this number when making schema changes
+const TARGET_VERSION = 13; // Increment this number when making schema changes
 
 console.log(`Database version: ${currentVersion}. Target version: ${TARGET_VERSION}`);
 
