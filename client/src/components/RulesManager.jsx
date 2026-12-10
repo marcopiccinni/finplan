@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import ChangeSelector from './ChangeSelector';
+import { ConditionsEditor, CondText, condsOf, condsText, COND_LABELS } from './Conditions';
 import { Wand2, Plus, Trash2, Edit2, Save, X, FlaskConical, RefreshCcw, ChevronDown, ChevronRight } from 'lucide-react';
 
 export const api = async (url, method = 'GET', body) => {
@@ -13,7 +14,7 @@ export const api = async (url, method = 'GET', body) => {
     return data;
 };
 
-export const MATCH_LABELS = { contains: 'contiene', starts: 'inizia con', exact: 'uguale a', regex: 'regex' };
+export const MATCH_LABELS = COND_LABELS;
 
 export const emptyRule = () => ({
     pattern: '', match_type: 'contains', direction: 'OUT', amount_min: '', amount_max: '',
@@ -33,7 +34,7 @@ export const promptNewSubcategory = async (category) => {
 
 export function RuleForm({ initial, categories, rules, onSave, onCancel, parentOptions, onCategoriesChanged }) {
     const [extraSubs, setExtraSubs] = useState([]); // created here, until categories are reloaded
-    const [r, setR] = useState({ ...emptyRule(), ...initial });
+    const [r, setR] = useState(() => ({ ...emptyRule(), ...initial, conditions: condsOf(initial || {}).map(c => ({ ...c, values: [...c.values] })) }));
     const [preview, setPreview] = useState(null);
     const parent = r.parent_id ? rules.find(x => x.id === Number(r.parent_id)) : null;
     const parentDir = parent ? (parent.direction || parent.category_direction) : null;
@@ -48,12 +49,12 @@ export function RuleForm({ initial, categories, rules, onSave, onCancel, parentO
     const mains = (parentOptions && parentOptions.length ? parentOptions : rules.filter(x => !x.parent_id && x.id !== r.id && (!r.direction || (x.direction || x.category_direction) === r.direction)));
 
     useEffect(() => {
-        if (!r.pattern || !r.pattern.trim()) { setPreview(null); return; }
+        if (!r.conditions.some(c => c.values.length)) { setPreview(null); return; }
         const t = setTimeout(() => {
             api('/api/rules/preview-match', 'POST', r).then(setPreview).catch(() => setPreview(null));
         }, 400);
         return () => clearTimeout(t);
-    }, [r.pattern, r.match_type, r.direction, r.amount_min, r.amount_max, r.category_id, r.parent_id]);
+    }, [JSON.stringify(r.conditions), r.direction, r.amount_min, r.amount_max, r.category_id, r.parent_id]);
 
     const set = (k, v) => setR(prev => {
         const next = { ...prev, [k]: v };
@@ -70,20 +71,16 @@ export function RuleForm({ initial, categories, rules, onSave, onCancel, parentO
                     <label className="field-label">Tipo di regola</label>
                     <select value={r.parent_id || ''} onChange={e => set('parent_id', e.target.value ? Number(e.target.value) : null)} style={{ maxWidth: '520px' }}>
                         <option value="">Regola principale</option>
-                        {mains.map(m => <option key={m.id} value={m.id}>Sottoregola di: {MATCH_LABELS[m.match_type]} "{m.pattern}"{m.category_name ? ` → ${m.category_name}` : ''}</option>)}
+                        {mains.map(m => <option key={m.id} value={m.id}>Sottoregola di: {condsText(m)}{m.category_name ? ` → ${m.category_name}` : ''}</option>)}
                     </select>
                     {parent && <p className="muted" style={{ fontSize: '0.8rem', margin: '0.4rem 0 0' }}>Viene controllata solo sui movimenti che corrispondono a "{parent.pattern}". Cambia solo i campi che compili; gli altri restano quelli della regola principale{parent.category_name ? ` (${parent.category_name}${parent.subcategory_name ? ' › ' + parent.subcategory_name : ''}${parent.name ? ', nome "' + parent.name + '"' : ''})` : ''}.</p>}
                 </div>
             )}
             <div className="grid-form">
-                <div style={{ gridColumn: 'span 2' }}>
+                <div style={{ gridColumn: '1 / -1' }}>
                     <label className="field-label">{parent ? '…e se la descrizione bancaria' : 'Se la descrizione bancaria…'}</label>
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                        <select value={r.match_type} onChange={e => set('match_type', e.target.value)} style={{ maxWidth: '140px' }}>
-                            {Object.entries(MATCH_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-                        </select>
-                        <input value={r.pattern} onChange={e => set('pattern', e.target.value)} placeholder={parent ? 'Es: COMMISSIONI, GAS, LUCE…' : 'Es: ENI STATION, NETFLIX...'} />
-                    </div>
+                    <ConditionsEditor conditions={r.conditions} onChange={conditions => setR(prev => ({ ...prev, conditions }))}
+                        placeholder={parent ? 'Es: COMMISSIONI, GAS, LUCE…' : 'Es: ENI, Q8, TAMOIL…'} />
                 </div>
                 {!parent && (
                     <div>
@@ -263,7 +260,7 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                 {isChild
                     ? <span className="muted">↳ </span>
                     : <span className={`chip ${(r.direction || r.category_direction) === 'IN' ? 'green' : 'red'}`}>{(r.direction || r.category_direction) === 'IN' ? 'IN' : 'OUT'}</span>}{' '}
-                <span className="muted">{MATCH_LABELS[r.match_type]}</span> <strong>{r.pattern}</strong>
+                <CondText rule={r} />
                 {(r.amount_min != null || r.amount_max != null) && <span className="muted"> · € {r.amount_min ?? '…'}–{r.amount_max ?? '…'}</span>}
                 {!isChild && childrenOf(r.id).length > 0 && <span className="chip blue" style={{ marginLeft: '0.4rem' }}>{childrenOf(r.id).length} sottoregole</span>}
             </td>
@@ -355,7 +352,7 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                         <span>Sottocategoria: <strong>{testResult.subcategory || '—'}</strong></span>
                         <span>Nome: <strong>{testResult.name}</strong></span>
                         <span>Nota: <strong>{testResult.note || '—'}</strong></span>
-                        <span className="muted">{testResult.rule ? `Regola: ${MATCH_LABELS[testResult.rule.match_type]} "${testResult.rule.pattern}"` : 'Nessuna regola: categoria predefinita'}</span>
+                        <span className="muted">{testResult.rule ? `Regola: ${condsText(testResult.rule)}` : 'Nessuna regola: categoria predefinita'}</span>
                     </div>
                 )}
                 {testResult?.matches?.length > 0 && (
@@ -367,7 +364,7 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                                     <tr key={m.id} style={{ opacity: m.enabled ? 1 : 0.6 }}>
                                         <td style={{ width: '1%' }}>{m.id === testResult.rule_id || m.id === testResult.main_rule_id ? <span className="chip green">{m.parent_id ? 'sottoregola usata' : 'usata'}</span> : !m.enabled ? <span className="chip red">disattivata</span> : <span className="chip">ignorata</span>}</td>
                                         <td className="muted">{m.priority}</td>
-                                        <td style={{ paddingLeft: m.parent_id ? '1.5rem' : undefined }}>{m.parent_id ? '↳ ' : ''}{MATCH_LABELS[m.match_type]} <strong>{m.pattern}</strong></td>
+                                        <td style={{ paddingLeft: m.parent_id ? '1.5rem' : undefined }}>{m.parent_id ? '↳ ' : ''}<CondText rule={m} /></td>
                                         <td>{m.category_name || '—'}{m.subcategory_name ? ` › ${m.subcategory_name}` : ''}</td>
                                         <td style={{ textAlign: 'right' }}>
                                             {!m.enabled && <button className="btn btn-secondary btn-sm" onClick={async () => { await toggle(m); runTest(); }}>Attiva</button>}

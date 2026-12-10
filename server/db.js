@@ -360,9 +360,15 @@ const migrations = {
     try { db.exec('ALTER TABLE rules ADD COLUMN parent_id INTEGER REFERENCES rules(id) ON DELETE CASCADE'); }
     catch (e) { if (!e.message.includes('duplicate column')) throw e; }
     db.exec('CREATE INDEX IF NOT EXISTS idx_rules_parent ON rules(parent_id)');
+  },
+  14: (db) => {
+    console.log('Applying Migration 14: Multiple conditions per rule (rules.conditions)');
+    // JSON array [{ op: 'and'|'or', match_type, values: [...] }]; NULL = single legacy pattern/match_type
+    try { db.exec('ALTER TABLE rules ADD COLUMN conditions TEXT'); }
+    catch (e) { if (!e.message.includes('duplicate column')) throw e; }
   }
 };
-const TARGET_VERSION = 13; // Increment this number when making schema changes
+const TARGET_VERSION = 14; // Increment this number when making schema changes
 
 console.log(`Database version: ${currentVersion}. Target version: ${TARGET_VERSION}`);
 

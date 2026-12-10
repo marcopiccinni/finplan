@@ -17,6 +17,7 @@ export const loadRules = (db, { onlyEnabled = true } = {}) => {
         ${onlyEnabled ? 'WHERE r.enabled = 1 AND (r.parent_id IS NULL OR p.enabled = 1)' : ''}
         ORDER BY r.priority ASC, r.id ASC
     `).all();
+    for (const r of rows) r._conds = getConditions(r);
     // Sub-rules inherit the direction of their main rule
     const byId = new Map(rows.map(r => [r.id, r]));
     for (const r of rows) {
@@ -41,26 +42,58 @@ export const isValidRegex = (pattern) => getRegex(pattern) !== null;
 
 export const ruleDirection = (rule) => (rule.parent_id && rule.inherited_direction) || rule.direction || rule.category_direction || null;
 
+export const MATCH_TYPES = ['contains', 'not_contains', 'starts', 'exact', 'regex'];
+const MATCH_TEXT = { contains: 'contiene', not_contains: 'non contiene', starts: 'inizia con', exact: 'uguale a', regex: 'regex' };
+
+// Conditions of a rule: JSON column (array or string) or the single legacy pattern/match_type
+export const getConditions = (rule) => {
+    let c = rule.conditions;
+    if (typeof c === 'string' && c.trim()) { try { c = JSON.parse(c); } catch { c = null; } }
+    if (Array.isArray(c) && c.length) {
+        return c.map((x, i) => ({
+            op: i === 0 ? 'or' : (x.op === 'and' ? 'and' : 'or'),
+            match_type: MATCH_TYPES.includes(x.match_type) ? x.match_type : 'contains',
+            values: (Array.isArray(x.values) ? x.values : [x.values]).map(v => (v ?? '').toString().trim()).filter(Boolean)
+        })).filter(x => x.values.length);
+    }
+    return rule.pattern ? [{ op: 'or', match_type: rule.match_type || 'contains', values: [rule.pattern.toString().trim()] }] : [];
+};
+
+// Human summary, also stored in rules.pattern for lists/search: "ENI o Q8 E inizia con TAMOIL"
+export const summarizeConditions = (conds) => conds.map((c, i) =>
+    `${i ? (c.op === 'and' ? ' E ' : ' O ') : ''}${c.match_type === 'contains' && conds.length === 1 ? '' : MATCH_TEXT[c.match_type] + ' '}${c.values.join(' o ')}`
+).join('').trim();
+
+const matchOne = (type, value, text) => {
+    const hay = (text || '').toString().trim().toUpperCase();
+    const needle = value.toUpperCase();
+    switch (type) {
+        case 'exact': return hay === needle;
+        case 'starts': return hay.startsWith(needle);
+        case 'regex': { const re = getRegex(value); return re ? re.test(text || '') : false; }
+        case 'contains':
+        default: return hay.includes(needle);
+    }
+};
+
+// One condition: any of its values matches (OR); "non contiene" = none of them is present
+const conditionMatches = (c, text) => c.match_type === 'not_contains'
+    ? c.values.every(v => !matchOne('contains', v, text))
+    : c.values.some(v => matchOne(c.match_type, v, text));
+
 export const ruleMatches = (rule, { text, direction, amount }) => {
     const ruleDir = ruleDirection(rule);
     if (ruleDir && direction && ruleDir !== direction) return false;
     if (rule.amount_min !== null && rule.amount_min !== undefined && rule.amount_min !== '' && amount < rule.amount_min) return false;
     if (rule.amount_max !== null && rule.amount_max !== undefined && rule.amount_max !== '' && amount > rule.amount_max) return false;
 
-    const hay = (text || '').toString().trim().toUpperCase();
-    const needle = (rule.pattern || '').toString().trim().toUpperCase();
-    if (!needle) return false;
-
-    switch (rule.match_type) {
-        case 'exact': return hay === needle;
-        case 'starts': return hay.startsWith(needle);
-        case 'regex': {
-            const re = getRegex(rule.pattern);
-            return re ? re.test(text || '') : false;
-        }
-        case 'contains':
-        default: return hay.includes(needle);
-    }
+    const conds = rule._conds || getConditions(rule);
+    if (!conds.length) return false;
+    // AND binds tighter than OR: split into OR groups of AND-ed conditions
+    const groups = [];
+    conds.forEach((c, i) => { if (i === 0 || c.op === 'or') groups.push([c]); else groups[groups.length - 1].push(c); });
+    // A group made only of "non contiene" would match almost everything: it needs a positive condition
+    return groups.some(g => g.some(c => c.match_type !== 'not_contains') && g.every(c => conditionMatches(c, text)));
 };
 
 /**

@@ -3,7 +3,7 @@ import cors from 'cors';
 import bodyParser from 'body-parser';
 import db from './db.js';
 import registerSplitRoutes from './splitRoutes.js';
-import { loadRules, classify, resolveRules, getDefaultCategory, ruleMatches, isValidRegex, defaultName } from './rules.js';
+import { loadRules, classify, resolveRules, getDefaultCategory, ruleMatches, isValidRegex, defaultName, getConditions, summarizeConditions, MATCH_TYPES } from './rules.js';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 import path from 'path';
@@ -858,13 +858,38 @@ const normalizeRule = (body) => {
         if (f === 'enabled') v = v ? 1 : 0;
         r[f] = v;
     }
+    // Multiple conditions: stored as JSON; pattern/match_type keep a readable summary for lists and search
+    if (body.conditions !== undefined) {
+        const conds = getConditions({ conditions: Array.isArray(body.conditions) ? body.conditions : null });
+        r._condsInput = Array.isArray(body.conditions) ? body.conditions : [];
+        if (conds.length <= 1 && conds[0] && conds[0].values.length === 1 && conds[0].match_type !== 'not_contains') {
+            // A single simple condition stays in the legacy columns
+            r.conditions = null;
+            r.pattern = conds[0].values[0];
+            r.match_type = conds[0].match_type;
+        } else {
+            r.conditions = conds.length ? JSON.stringify(conds) : null;
+            r.pattern = conds.length ? summarizeConditions(conds) : '';
+            r.match_type = conds.find(c => c.match_type !== 'not_contains')?.match_type === 'regex' ? 'regex' : 'contains';
+        }
+        r._conds = conds;
+    }
     return r;
 };
+// Columns to write (helper fields starting with _ are not columns)
+const ruleColumns = (r) => Object.keys(r).filter(k => !k.startsWith('_'));
 const validateRule = (r, partial = false) => {
-    if (!partial || r.pattern !== undefined) {
+    if (r._conds) {
+        if (!r._conds.length) return 'Aggiungi almeno una condizione con un testo da cercare';
+        if (r._condsInput.some(c => !MATCH_TYPES.includes(c.match_type))) return 'Tipo di condizione non valido';
+        for (const c of r._conds) {
+            if (c.match_type === 'regex') { const bad = c.values.find(v => !isValidRegex(v)); if (bad) return `Espressione regolare non valida: ${bad}`; }
+        }
+        if (!r._conds.some(c => c.match_type !== 'not_contains')) return 'Serve almeno una condizione positiva (contiene, inizia con, uguale a, regex)';
+    } else if (!partial || r.pattern !== undefined) {
         if (!r.pattern || !r.pattern.toString().trim()) return 'Il testo da cercare è obbligatorio';
     }
-    if (r.match_type === 'regex' && r.pattern && !isValidRegex(r.pattern)) return 'Espressione regolare non valida';
+    if (!r._conds && r.match_type === 'regex' && r.pattern && !isValidRegex(r.pattern)) return 'Espressione regolare non valida';
     if (!partial && !r.category_id && !r.subcategory_id && !r.name && !r.note) return 'La regola deve assegnare almeno categoria, sottocategoria, nome o nota';
     return null;
 };
@@ -893,7 +918,7 @@ app.post('/api/rules', (req, res) => {
         const error = validateRule(r) || checkParent(r);
         if (error) return res.status(400).json({ error });
         if (r.priority === undefined || r.priority === null) r.priority = 100;
-        const keys = Object.keys(r);
+        const keys = ruleColumns(r);
         const info = db.prepare(`INSERT INTO rules (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`).run(...keys.map(k => r[k]));
         invalidateRules();
         res.json({ id: info.lastInsertRowid });
@@ -905,7 +930,7 @@ app.put('/api/rules/:id', (req, res) => {
         const r = normalizeRule(req.body);
         const error = validateRule(r, true) || checkParent(r, req.params.id);
         if (error) return res.status(400).json({ error });
-        const keys = Object.keys(r);
+        const keys = ruleColumns(r);
         if (keys.length) db.prepare(`UPDATE rules SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map(k => r[k]), req.params.id);
         invalidateRules();
         res.json({ success: true });
@@ -995,7 +1020,7 @@ app.get('/api/rules/stats', (req, res) => {
 app.post('/api/rules/preview-match', (req, res) => {
     try {
         const r = normalizeRule(req.body);
-        if (!r.pattern) return res.json({ count: 0, sample: [] });
+        if (!r.pattern && !(r._conds && r._conds.length)) return res.json({ count: 0, sample: [] });
         if (r.category_id) {
             const c = db.prepare('SELECT direction FROM categories WHERE id = ?').get(r.category_id);
             r.category_direction = c?.direction;

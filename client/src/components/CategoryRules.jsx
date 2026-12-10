@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Plus, Trash2, Edit2, Save, X, Star, Briefcase, AlertTriangle, Search, SlidersHorizontal, CornerDownRight, Eye } from 'lucide-react';
 import { api, MATCH_LABELS, emptyRule, RuleForm, promptNewSubcategory } from './RulesManager';
 import RuleMovements from './RuleMovements';
+import { CondText } from './Conditions';
 
 // One screen per category: header, subcategories and the rules that lead to it.
 // The rules engine stays global (order matters across categories); here we only group the view.
@@ -111,10 +112,13 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
         run(() => api(`/api/rules/${r.id}`, 'DELETE'));
     };
 
+    // "ENI, Q8, TAMOIL" = one condition with several values (any of them)
+    const quickValues = () => (quick.match_type === 'regex' ? [quick.pattern.trim()] : quick.pattern.split(',').map(v => v.trim().toUpperCase())).filter(Boolean);
     const quickRule = () => ({
         ...emptyRule(),
         match_type: quick.match_type,
-        pattern: quick.match_type === 'regex' ? quick.pattern.trim() : quick.pattern.trim().toUpperCase(),
+        pattern: quickValues()[0] || '',
+        conditions: [{ op: 'or', match_type: quick.match_type, values: quickValues() }],
         direction: cat ? cat.direction : dir,
         category_id: cat ? cat.id : '',
         subcategory_id: quick.subcategory_id,
@@ -197,8 +201,8 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
             <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'baseline' }}>
                     {parent && <CornerDownRight size={13} className="muted" />}
-                    <span className="muted">{parent ? 'e se' : 'Se'} {MATCH_LABELS[r.match_type]}</span>
-                    <strong style={{ color: 'var(--accent-purple)' }}>{r.pattern}</strong>
+                    <span className="muted">{parent ? 'e se' : 'Se'}</span>
+                    <CondText rule={r} />
                     {(r.amount_min != null || r.amount_max != null) && <span className="muted">(€ {r.amount_min ?? '…'}–{r.amount_max ?? '…'})</span>}
                     <span className="muted">→</span>
                     {describe(r, parent)}
@@ -376,7 +380,7 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
                             <select value={quick.match_type} onChange={e => setQuick({ ...quick, match_type: e.target.value })} className="input-sm" style={{ width: 'auto' }}>
                                 {Object.entries(MATCH_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                             </select>
-                            <input value={quick.pattern} onChange={e => setQuick({ ...quick, pattern: e.target.value })} onKeyDown={e => e.key === 'Enter' && addQuick()} placeholder="testo (es. ENI)" className="input-sm" style={{ width: '150px' }} />
+                            <input value={quick.pattern} onChange={e => setQuick({ ...quick, pattern: e.target.value })} onKeyDown={e => e.key === 'Enter' && addQuick()} placeholder="testo (es. ENI, Q8)" className="input-sm" style={{ width: '170px' }} title="Più valori separati da virgola: ne basta uno" />
                             <span className="muted">→ nome</span>
                             <input value={quick.name} onChange={e => setQuick({ ...quick, name: e.target.value })} onKeyDown={e => e.key === 'Enter' && addQuick()} placeholder="(descrizione)" className="input-sm" style={{ width: '150px' }} />
                             {cat && (
@@ -404,7 +408,7 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
                                     const p = byId.get(r.parent_id);
                                     return (
                                         <div key={r.id} style={{ fontSize: '0.85rem', padding: '0.3rem 0', opacity: r.enabled ? 1 : 0.55 }}>
-                                            <CornerDownRight size={12} className="muted" /> {MATCH_LABELS[r.match_type]} <strong>{r.pattern}</strong>
+                                            <CornerDownRight size={12} className="muted" /> <CondText rule={r} />
                                             <span className="muted"> (da regola «{p?.pattern}»{p?.category_name ? ` in ${p.category_name}` : ''}) </span>
                                             <button className="btn btn-secondary btn-sm" onClick={() => goToRule(p.id)}>Apri</button>
                                         </div>
