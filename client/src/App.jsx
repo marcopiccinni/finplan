@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
-import { LayoutDashboard, TrendingUp, TrendingDown, PiggyBank, Calculator as CalculatorIcon, FileSpreadsheet, Download, Settings as SettingsIcon, RefreshCcw, BarChart3, Menu, X } from 'lucide-react';
+import { LayoutDashboard, TrendingUp, TrendingDown, PiggyBank, Calculator as CalculatorIcon, FileSpreadsheet, Settings as SettingsIcon, RefreshCcw, BarChart3, Menu, X } from 'lucide-react';
 import Overview from './components/Overview';
 import Transactions from './components/Transactions';
 import Savings from './components/Savings';
 import Options from './components/Options';
 import Calculator from './components/Calculator';
-import ImportTools from './components/ImportTools';
-import ExportTools from './components/ExportTools';
+import DataTools from './components/DataTools';
 import EstimatedExpenses from './components/EstimatedExpenses';
 import RecurringExpenses from './components/RecurringExpenses';
 import StatsPivot from './components/StatsPivot';
@@ -49,8 +48,7 @@ function App() {
         { id: 'stats', label: 'Statistiche', icon: BarChart3 },
         { id: 'entrate', label: 'Entrate', icon: TrendingUp },
         { id: 'uscite', label: 'Uscite', icon: TrendingDown },
-        { id: 'import', label: 'Importa', icon: FileSpreadsheet },
-        { id: 'export', label: 'Esporta', icon: Download },
+        { id: 'dati', label: 'Import / Export', icon: FileSpreadsheet },
         { id: 'calcolatore', label: 'Calcolatore', icon: CalculatorIcon },
         { id: 'salvadanaio', label: 'Salvadanaio', icon: PiggyBank },
         { id: 'ricorrenti', label: 'Spese Ricorrenti', icon: RefreshCcw },
@@ -117,8 +115,7 @@ function App() {
                         setGlobalFilters={setFilters}
                     />
                 )}
-                {activeTab === 'import' && <ImportTools />}
-                {activeTab === 'export' && <ExportTools />}
+                {activeTab === 'dati' && <DataTools />}
                 {activeTab === 'calcolatore' && <Calculator />}
                 {activeTab === 'salvadanaio' && <Savings />}
                 {activeTab === 'ricorrenti' && <RecurringExpenses />}

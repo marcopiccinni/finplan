@@ -987,12 +987,29 @@ app.post('/api/import', upload.single('file'), (req, res) => {
 });
 
 // 4. Export
+const csvCell = (v) => {
+    if (v === null || v === undefined) return '';
+    const str = v.toString();
+    return /[",;\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+};
+
 app.get('/api/export/csv', (req, res) => {
     const transactions = db.prepare('SELECT * FROM transactions ORDER BY date DESC').all();
-    const csv = ['ID,Date,Amount,Direction,Type,Description'].concat(transactions.map(t => `${t.id},${t.date},${t.amount},${t.direction},${t.type},"${t.description.replace(/"/g, '""')}"`)).join('\n');
-    res.setHeader('Content-Type', 'text/csv');
-    res.setHeader('Content-Disposition', 'attachment; filename="export.csv"');
-    res.send(csv);
+    const cols = ['id', 'date', 'amount', 'direction', 'type', 'subcategory', 'description', 'note', 'raw_description', 'value_date', 'accounting_date'];
+    const header = ['ID', 'Data', 'Importo', 'Direzione', 'Categoria', 'Sottocategoria', 'Nome', 'Nota', 'Descrizione', 'Data valuta', 'Data contabile'];
+    const csv = [header.join(',')].concat(transactions.map(t => cols.map(c => csvCell(t[c])).join(','))).join('\n');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="finplan_export.csv"');
+    res.send('\uFEFF' + csv);
+});
+
+app.get('/api/export/json', (req, res) => {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map(r => r.name);
+    const backup = { app: 'finplan', schemaVersion: db.pragma('user_version', { simple: true }), exportedAt: new Date().toISOString(), tables: {} };
+    for (const t of tables) backup.tables[t] = db.prepare(`SELECT * FROM "${t}"`).all();
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', 'attachment; filename="finplan_backup.json"');
+    res.send(JSON.stringify(backup, null, 2));
 });
 
 // Serve frontend
