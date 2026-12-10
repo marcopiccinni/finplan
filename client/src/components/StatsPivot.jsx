@@ -218,6 +218,13 @@ export default function StatsPivot({ onNavigate }) {
                         >
                             Per Nome
                         </button>
+                        <button
+                            onClick={() => setGroupBy('subcategory')}
+                            className={`btn ${groupBy === 'subcategory' ? 'btn-secondary' : ''}`}
+                            style={{ padding: '0.5rem 1rem', fontSize: '0.85rem', minWidth: 'auto', background: groupBy === 'subcategory' ? 'var(--accent-blue)' : 'transparent' }}
+                        >
+                            Sottocategorie
+                        </button>
                     </div>
                 </div>
             </div>
@@ -263,7 +270,7 @@ export default function StatsPivot({ onNavigate }) {
                                         <tr style={{ background: 'rgba(255,255,255,0.03)', borderBottom: '1px solid var(--glass-border)' }}>
                                             <th style={{ padding: '1rem 1.5rem', textAlign: 'left', minWidth: '220px', cursor: 'pointer' }} onClick={() => handleSort('label')}>
                                                 <div style={{ display: 'flex', alignItems: 'center' }}>
-                                                    {groupBy === 'type' ? 'Categoria' : 'Nome'} {renderSortIcon('label')}
+                                                    {groupBy === 'type' ? 'Categoria' : groupBy === 'subcategory' ? 'Categoria › Sottocategoria' : 'Nome'} {renderSortIcon('label')}
                                                 </div>
                                             </th>
                                             {MONTHS.map((m, idx) => (
@@ -389,6 +396,40 @@ export default function StatsPivot({ onNavigate }) {
                                                                 });
                                                         })()}
                                                     </React.Fragment>
+                                                );
+                                            })
+                                        ) : groupBy === 'subcategory' ? (
+                                            categoriesList.flatMap(cat => {
+                                                const catObj = yearData.categories[cat];
+                                                const sum = (arr) => arr.reduce((t, v) => t + v, 0);
+                                                return Object.keys(catObj.subs || {}).map(subKey => ({ cat, subKey, totals: catObj.subs[subKey]._monthlyTotals }));
+                                            }).sort((a, b) => {
+                                                const tA = a.totals.reduce((t, v) => t + v, 0);
+                                                const tB = b.totals.reduce((t, v) => t + v, 0);
+                                                const lA = `${a.cat} ${a.subKey}`, lB = `${b.cat} ${b.subKey}`;
+                                                if (sortConfig.key === 'label') return sortConfig.direction === 'DESC' ? lB.localeCompare(lA) : lA.localeCompare(lB);
+                                                return sortConfig.direction === 'ASC' ? tA - tB : tB - tA;
+                                            }).map(({ cat, subKey, totals }) => {
+                                                const tot = totals.reduce((t, v) => t + v, 0);
+                                                const filters = subKey ? { category: cat, subcategory: subKey } : { category: cat };
+                                                return (
+                                                    <tr key={`${cat}-${subKey}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.05)' }}>
+                                                        <td style={{ padding: '0.85rem 1.5rem' }}>
+                                                            <span onClick={() => onNavigate(direction, filters)} style={{ cursor: 'pointer' }}>
+                                                                <span style={{ color: 'var(--text-secondary)' }}>{cat}</span>
+                                                                {' › '}
+                                                                <span style={{ fontWeight: 600, color: subKey ? 'var(--accent-purple)' : 'var(--text-muted)', fontStyle: subKey ? 'normal' : 'italic' }}>{subKey || 'senza sottocategoria'}</span>
+                                                            </span>
+                                                        </td>
+                                                        {totals.map((v, i) => (
+                                                            <td key={i} style={{ padding: '0.5rem', textAlign: 'center', cursor: v ? 'pointer' : 'default' }}
+                                                                onClick={() => v && onNavigate(direction, { ...filters, month: `${year}-${(i + 1).toString().padStart(2, '0')}` })}>
+                                                                {formatVal(v)}
+                                                            </td>
+                                                        ))}
+                                                        <td style={{ padding: '0.5rem', textAlign: 'center', fontWeight: 'bold' }}>{formatVal(tot)}</td>
+                                                        <td style={{ padding: '0.5rem 1.5rem', textAlign: 'right', fontWeight: 'bold' }}>{formatVal(tot / getDivisor(year))}</td>
+                                                    </tr>
                                                 );
                                             })
                                         ) : (

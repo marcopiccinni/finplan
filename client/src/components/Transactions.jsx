@@ -95,8 +95,9 @@ export default function Transactions({ direction, title, globalFilters, setGloba
         if (globalFilters) {
             setAdvFilters(prev => ({
                 ...prev,
-                dateFrom: globalFilters.dateFrom || '',
-                dateTo: globalFilters.dateTo || '',
+                // A month coming from Statistiche/Overview becomes a date range
+                dateFrom: globalFilters.dateFrom || (globalFilters.month ? `${globalFilters.month}-01` : ''),
+                dateTo: globalFilters.dateTo || (globalFilters.month ? new Date(Date.UTC(+globalFilters.month.slice(0, 4), +globalFilters.month.slice(5, 7), 0)).toISOString().slice(0, 10) : ''),
                 tipo: globalFilters.category || 'Tutte',
                 sottocategoria: globalFilters.subcategory || '',
                 nota: '',
@@ -157,6 +158,24 @@ export default function Transactions({ direction, title, globalFilters, setGloba
     };
 
     const subsFor = (catName) => categories.find(c => c.name === catName)?.subcategories || [];
+
+    // Create a subcategory on the fly (no need to go to Options first). Returns its name or null.
+    const createSubcategory = async (catName) => {
+        const cat = categories.find(c => c.name === catName);
+        if (!cat) { alert('Scegli prima una categoria'); return null; }
+        const name = (window.prompt(`Nuova sottocategoria di "${catName}":`) || '').trim();
+        if (!name) return null;
+        const existing = cat.subcategories.find(sc => sc.name.toLowerCase() === name.toLowerCase());
+        if (existing) return existing.name;
+        const res = await fetch(`/api/categories/${cat.id}/subcategories`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { alert(data.error || 'Errore'); return null; }
+        fetchCategories();
+        return name;
+    };
+    const NEW_SUB = '__new__';
 
     const handleUpdate = (id, field, value) => {
         setItems(prev => prev.map(i => {
@@ -386,15 +405,20 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                         <option value="" disabled>Seleziona...</option>
                         {categoryNames.map(c => <option key={c} value={c}>{c}</option>)}
                     </select>
-                    {batchSubs.length > 0 && (
+                    {selectedCategories.length === 1 && (
                         <select
-                            onChange={(e) => handleBatch({ subcategory: e.target.value }, `Assegnare la sottocategoria "${e.target.value || 'nessuna'}" a ${selectedIds.length} transazioni?`)}
+                            onChange={async (e) => {
+                                let v = e.target.value;
+                                if (v === NEW_SUB) { v = await createSubcategory(selectedCategories[0]); if (v === null) return; }
+                                handleBatch({ subcategory: v }, `Assegnare la sottocategoria "${v || 'nessuna'}" a ${selectedIds.length} transazioni?`);
+                            }}
                             style={{ ...selectStyle, padding: '0.25rem 0.5rem' }}
                             value="__"
                         >
                             <option value="__" disabled>Sottocategoria...</option>
                             <option value="">(nessuna)</option>
                             {batchSubs.map(s => <option key={s.id} value={s.name}>{s.name}</option>)}
+                            <option value={NEW_SUB}>+ Nuova…</option>
                         </select>
                     )}
                     <input
@@ -553,12 +577,18 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                             {categoryNames.map(c => <option key={c} value={c}>{c}</option>)}
                         </select>
                     </div>
-                    {subsFor(form.type).length > 0 && (
+                    {form.type && (
                         <div>
                             <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>Sottocategoria</label>
-                            <select value={form.subcategory} onChange={e => setForm({ ...form, subcategory: e.target.value })} style={selectStyle}>
+                            <select value={form.subcategory} onChange={async e => {
+                                let v = e.target.value;
+                                if (v === NEW_SUB) { v = await createSubcategory(form.type); if (v === null) return; }
+                                setForm(f => ({ ...f, subcategory: v }));
+                            }} style={selectStyle}>
                                 <option value="">(nessuna)</option>
                                 {subsFor(form.type).map(s => <option key={s.id} value={s.name}>{s.name}</option>)}
+                                {form.subcategory && !subsFor(form.type).some(s => s.name === form.subcategory) && <option value={form.subcategory}>{form.subcategory}</option>}
+                                <option value={NEW_SUB}>+ Nuova…</option>
                             </select>
                         </div>
                     )}
@@ -637,14 +667,20 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                                         >
                                             {categoryNames.map(c => <option key={c} value={c}>{c}</option>)}
                                         </select>
-                                        {subsFor(item.type).length > 0 && (
+                                        {(
                                             <select
                                                 value={item.subcategory || ''}
-                                                onChange={(e) => handleUpdate(item.id, 'subcategory', e.target.value || null)}
+                                                onChange={async (e) => {
+                                                    let v = e.target.value;
+                                                    if (v === NEW_SUB) { v = await createSubcategory(item.type); if (v === null) return; }
+                                                    handleUpdate(item.id, 'subcategory', v || null);
+                                                }}
                                                 style={{ ...selectStyle, padding: '0.2rem 0.5rem', fontSize: '0.78rem', maxWidth: '180px', marginTop: '0.35rem', background: 'rgba(255,255,255,0.05)', display: 'block' }}
                                             >
                                                 <option value="">— sottocategoria —</option>
                                                 {subsFor(item.type).map(s => <option key={s.id} value={s.name}>{s.name}</option>)}
+                                                {item.subcategory && !subsFor(item.type).some(s => s.name === item.subcategory) && <option value={item.subcategory}>{item.subcategory}</option>}
+                                                <option value={NEW_SUB}>+ Nuova…</option>
                                             </select>
                                         )}
                                     </td>
