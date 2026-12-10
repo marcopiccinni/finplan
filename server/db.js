@@ -266,9 +266,88 @@ const migrations = {
       UPDATE categories SET role = 'salary' WHERE name = 'Stipendio' AND direction = 'IN';
       INSERT OR IGNORE INTO settings (key, value) VALUES ('large_expense_threshold', '2000');
     `);
+  },
+  11: (db) => {
+    console.log('Applying Migration 11: Shared expenses (people, events, expenses, settlements)');
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS people (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        is_me INTEGER NOT NULL DEFAULT 0,
+        archived INTEGER NOT NULL DEFAULT 0,
+        note TEXT
+      );
+      CREATE TABLE IF NOT EXISTS split_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        date TEXT,
+        description TEXT,
+        settle_mode TEXT NOT NULL DEFAULT 'simplified' CHECK(settle_mode IN ('simplified','direct')),
+        closed INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE TABLE IF NOT EXISTS split_event_people (
+        event_id INTEGER NOT NULL,
+        person_id INTEGER NOT NULL,
+        PRIMARY KEY (event_id, person_id),
+        FOREIGN KEY (event_id) REFERENCES split_events(id) ON DELETE CASCADE,
+        FOREIGN KEY (person_id) REFERENCES people(id) ON DELETE RESTRICT
+      );
+      CREATE TABLE IF NOT EXISTS split_expenses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id INTEGER,
+        date TEXT NOT NULL,
+        description TEXT NOT NULL,
+        total REAL NOT NULL,
+        note TEXT,
+        transaction_id INTEGER,
+        created_at TEXT DEFAULT (datetime('now')),
+        FOREIGN KEY (event_id) REFERENCES split_events(id) ON DELETE CASCADE,
+        FOREIGN KEY (transaction_id) REFERENCES transactions(id) ON DELETE SET NULL
+      );
+      CREATE TABLE IF NOT EXISTS split_payers (
+        expense_id INTEGER NOT NULL,
+        person_id INTEGER NOT NULL,
+        amount REAL NOT NULL,
+        PRIMARY KEY (expense_id, person_id),
+        FOREIGN KEY (expense_id) REFERENCES split_expenses(id) ON DELETE CASCADE,
+        FOREIGN KEY (person_id) REFERENCES people(id) ON DELETE RESTRICT
+      );
+      CREATE TABLE IF NOT EXISTS split_shares (
+        expense_id INTEGER NOT NULL,
+        person_id INTEGER NOT NULL,
+        fixed_amount REAL,
+        percent REAL,
+        weight REAL,
+        in_pool INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (expense_id, person_id),
+        FOREIGN KEY (expense_id) REFERENCES split_expenses(id) ON DELETE CASCADE,
+        FOREIGN KEY (person_id) REFERENCES people(id) ON DELETE RESTRICT
+      );
+      CREATE TABLE IF NOT EXISTS split_settlements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id INTEGER,
+        from_person INTEGER NOT NULL,
+        to_person INTEGER NOT NULL,
+        amount REAL NOT NULL,
+        date TEXT NOT NULL,
+        method TEXT,
+        note TEXT,
+        transaction_id INTEGER,
+        FOREIGN KEY (event_id) REFERENCES split_events(id) ON DELETE CASCADE,
+        FOREIGN KEY (from_person) REFERENCES people(id) ON DELETE RESTRICT,
+        FOREIGN KEY (to_person) REFERENCES people(id) ON DELETE RESTRICT,
+        FOREIGN KEY (transaction_id) REFERENCES transactions(id) ON DELETE SET NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_split_expenses_event ON split_expenses(event_id);
+      CREATE INDEX IF NOT EXISTS idx_split_expenses_tx ON split_expenses(transaction_id);
+      CREATE INDEX IF NOT EXISTS idx_split_settlements_event ON split_settlements(event_id);
+      INSERT INTO people (name, is_me) SELECT 'Io', 1 WHERE NOT EXISTS (SELECT 1 FROM people WHERE is_me = 1);
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('split_payment_methods', 'Contanti,Bonifico,PayPal,Satispay,Altro');
+    `);
   }
 };
-const TARGET_VERSION = 10; // Increment this number when making schema changes
+const TARGET_VERSION = 11; // Increment this number when making schema changes
 
 console.log(`Database version: ${currentVersion}. Target version: ${TARGET_VERSION}`);
 

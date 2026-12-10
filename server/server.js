@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import bodyParser from 'body-parser';
 import db from './db.js';
+import registerSplitRoutes from './splitRoutes.js';
 import { loadRules, classify, getDefaultCategory, ruleMatches, isValidRegex, defaultName } from './rules.js';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
@@ -38,7 +39,10 @@ const classifyTx = (text, direction, amount) => classify(db, getRules(), { text,
 // 1. Transactions
 app.get('/api/transactions', (req, res) => {
     const { month, sortBy, sortOrder, dateFrom, dateTo, type, name, description, amountMin, amountMax, direction, exact } = req.query;
-    let query = 'SELECT * FROM transactions WHERE 1=1';
+    let query = `SELECT transactions.*,
+        (SELECT se.id FROM split_expenses se WHERE se.transaction_id = transactions.id LIMIT 1) AS split_expense_id,
+        (SELECT COALESCE(ev.name, 'Spesa condivisa') FROM split_expenses se LEFT JOIN split_events ev ON ev.id = se.event_id WHERE se.transaction_id = transactions.id LIMIT 1) AS split_event_name
+        FROM transactions WHERE 1=1`;
     const params = [];
 
     if (month) {
@@ -1165,6 +1169,9 @@ app.post('/api/import', upload.single('file'), (req, res) => {
         res.status(500).json({ error: err.message });
     }
 });
+
+// 3.5 Shared expenses
+registerSplitRoutes(app, db);
 
 // 4. Export
 const csvCell = (v) => {
