@@ -1173,6 +1173,12 @@ app.post('/api/import', upload.single('file'), (req, res) => {
 // 3.5 Shared expenses
 registerSplitRoutes(app, db);
 
+// Optional fake demo data on an empty database (SEED_DEMO=true)
+if (process.env.SEED_DEMO === 'true') {
+    const { seedDemo } = await import('./demoSeed.js');
+    if (seedDemo(db)) console.log('[demo] Database vuoto: caricati dati di esempio finti');
+}
+
 // 4. Export
 const csvCell = (v) => {
     if (v === null || v === undefined) return '';
