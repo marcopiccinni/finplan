@@ -502,7 +502,18 @@ input[type="radio"] {
   width: auto;
   padding: 0;
   accent-color: var(--accent-blue);
+  /* the global input reset (appearance: none + arrow) made them invisible */
+  appearance: auto;
+  -webkit-appearance: auto;
+  background-image: none;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  cursor: pointer;
 }
+
+/* The dropdown arrow belongs to selects only, not to text/number/date inputs */
+input { background-image: none; }
 
 /* Categorie e regole: master/detail */
 .cat-rules-grid { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 1.5rem; align-items: start; }

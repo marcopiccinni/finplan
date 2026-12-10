@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import ChangeSelector from './ChangeSelector';
 import { Wand2, Plus, Trash2, Edit2, Save, X, FlaskConical, RefreshCcw, ChevronDown, ChevronRight } from 'lucide-react';
 
 export const api = async (url, method = 'GET', body) => {
@@ -195,15 +196,16 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
         try { setTestResult(await api('/api/rules/test', 'POST', test)); } catch (err) { alert(err.message); }
     };
 
-    const runApply = async (dryRun) => {
-        if (!dryRun && !window.confirm(`Aggiornare ${applyPreview?.changed ?? ''} movimenti con le regole attuali?`)) return;
+    // dryRun = preview; otherwise apply only the selected ids (and protect the excluded ones if asked)
+    const runApply = async (dryRun, ids, protectIds) => {
         setBusy(true);
         try {
             const body = { ...apply, dryRun };
+            if (!dryRun) { body.ids = ids; body.protectIds = protectIds || []; }
             if (apply.onlyCategory && currentCategory) body.category = { name: currentCategory.name, direction: currentCategory.direction };
             const res = await api('/api/rules/apply', 'POST', body);
             setApplyPreview(dryRun ? res : null);
-            if (!dryRun) alert(`Aggiornati ${res.changed} movimenti.`);
+            if (!dryRun) { alert(`Aggiornati ${res.changed} movimenti` + (res.protected ? `, ${res.protected} lasciati così` : '') + '.'); onChange(); }
         } catch (err) { alert(err.message); }
         finally { setBusy(false); }
     };
@@ -397,31 +399,15 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                 </div>
                 <div style={{ display: 'flex', gap: '0.75rem' }}>
                     <button className="btn btn-secondary" disabled={busy} onClick={() => runApply(true)}>Anteprima</button>
-                    {applyPreview && applyPreview.changed > 0 && (
-                        <button className="btn btn-primary" disabled={busy} onClick={() => runApply(false)}>Applica a {applyPreview.changed} movimenti</button>
-                    )}
+
                 </div>
                 {applyPreview && (
                     <div style={{ marginTop: '1.5rem' }}>
-                        <p className="muted" style={{ fontSize: '0.85rem' }}>Esaminati {applyPreview.examined}, da modificare {applyPreview.changed}{applyPreview.changed > applyPreview.changes.length ? ` (mostrati i primi ${applyPreview.changes.length})` : ''}.</p>
-                        <div className="table-wrap" style={{ maxHeight: '400px', overflowY: 'auto' }}>
-                            <table className="data-table">
-                                <thead><tr><th>Data</th><th className="num">Importo</th><th>Prima</th><th>Dopo</th></tr></thead>
-                                <tbody>
-                                    {applyPreview.changes.map(c => {
-                                        const fmt = (x) => [x.type, x.subcategory, x.description, x.note].filter(Boolean).join(' · ');
-                                        return (
-                                            <tr key={c.id}>
-                                                <td className="muted">{c.date}</td>
-                                                <td className="num">€ {c.amount.toFixed(2)}</td>
-                                                <td className="muted">{fmt(c.before)}</td>
-                                                <td>{fmt(c.after)}</td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
-                        </div>
+                        <p className="muted" style={{ fontSize: '0.85rem' }}>Esaminati {applyPreview.examined}, da modificare {applyPreview.changed}. Togli la spunta a quelli da lasciare così (anche a gruppi), poi applica.</p>
+                        {applyPreview.changed > 0 && (
+                            <ChangeSelector rows={applyPreview.changes} allIds={applyPreview.changeIds} rules={rules} busy={busy}
+                                onApply={(ids, prot) => runApply(false, ids, prot)} />
+                        )}
                     </div>
                 )}
             </div>

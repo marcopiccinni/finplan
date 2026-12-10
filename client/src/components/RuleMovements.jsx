@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { X, RefreshCcw } from 'lucide-react';
+import { X } from 'lucide-react';
 import { api } from './RulesManager';
+import ChangeSelector from './ChangeSelector';
 
 // Detail of one rule: movements it matches, who classifies them now and what re-applying would change
 const fmt = (x) => x ? [x.type, x.subcategory, x.description, x.note].filter(Boolean) : [];
@@ -31,17 +32,29 @@ export default function RuleMovements({ ruleId, onClose, onGoToRule, onApplied }
         !i.wins);
     const toApply = data.items.filter(i => i.changed && (includeManual || !i.manual));
 
-    const apply = async () => {
-        if (!window.confirm(`Aggiornare ${toApply.length} movimenti con le regole attuali?`)) return;
+    const apply = async (ids, protectIds) => {
         setBusy(true);
         try {
-            const res = await api('/api/rules/apply', 'POST', { ids: toApply.map(i => i.id), overwriteManual: includeManual, dryRun: false });
-            alert(`Aggiornati ${res.changed} movimenti.`);
+            const res = await api('/api/rules/apply', 'POST', { ids, protectIds, overwriteManual: includeManual, dryRun: false });
+            alert(`Aggiornati ${res.changed} movimenti` + (res.protected ? `, ${res.protected} lasciati così` : '') + '.');
             load();
             onApplied && onApplied();
         } catch (e) { alert(e.message); }
         finally { setBusy(false); }
     };
+
+    const statusCell = (i) => (
+        <>
+            {i.wins
+                ? <span className="chip green">questa regola</span>
+                : i.winner
+                    ? <span className="chip yellow" style={{ cursor: 'pointer' }} onClick={() => onGoToRule(i.winner.id)} title="Vai alla regola">
+                        {i.winner.parent_id ? '↳ ' : ''}«{i.winner.pattern}»{i.winner.category_name ? ` → ${i.winner.category_name}` : ''}
+                    </span>
+                    : <span className="chip">nessuna (regola disattivata)</span>}
+            {i.manual && <span className="chip blue" style={{ marginLeft: '0.3rem' }} title="Modificato a mano">manuale</span>}
+        </>
+    );
 
     const tab = (id, label) => (
         <button className={`tab ${filter === id ? 'active' : ''}`} onClick={() => setFilter(id)}>{label}</button>
@@ -69,12 +82,11 @@ export default function RuleMovements({ ruleId, onClose, onGoToRule, onApplied }
                         <input type="checkbox" checked={includeManual} onChange={e => setIncludeManual(e.target.checked)} /> includi modificati a mano
                     </label>
                 )}
-                {toApply.length > 0 && (
-                    <button className="btn btn-primary btn-sm" disabled={busy} onClick={apply} style={{ marginLeft: 'auto' }}>
-                        <RefreshCcw size={13} /> Applica a {toApply.length} movimenti
-                    </button>
-                )}
+
             </div>
+            {filter === 'changes' ? (
+                <ChangeSelector rows={toApply} busy={busy} onApply={apply} extraColumn={{ title: 'Classificato da', render: statusCell }} />
+            ) : (
             <div className="table-wrap" style={{ maxHeight: '360px', overflowY: 'auto' }}>
                 <table className="data-table" style={{ fontSize: '0.82rem' }}>
                     <thead><tr><th>Data</th><th className="num">Importo</th><th>Descrizione bancaria</th><th>Adesso</th><th>Dopo</th><th>Stato</th></tr></thead>
@@ -107,6 +119,7 @@ export default function RuleMovements({ ruleId, onClose, onGoToRule, onApplied }
                     </tbody>
                 </table>
             </div>
+            )}
         </div>
     );
 }

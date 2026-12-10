@@ -1109,13 +1109,25 @@ app.post('/api/rules/apply', (req, res) => {
                 changes.push({ id: t.id, date: t.date, amount: t.amount, direction: t.direction, raw_description: t.raw_description, before: { type: t.type, subcategory: t.subcategory, description: t.description, note: t.note }, after: next, rule_id: c.rule_id, changed });
             }
         }
+        // Movements the user chose to leave as they are: marked as manual so rules won't propose them again
+        const protectIds = Array.isArray(req.body.protectIds) ? req.body.protectIds.map(Number).filter(Boolean) : [];
         if (!dryRun) {
             const upd = db.prepare('UPDATE transactions SET type = ?, subcategory = ?, description = ?, note = ?, rule_id = ?, manual = 0 WHERE id = ?');
+            const prot = db.prepare('UPDATE transactions SET manual = 1 WHERE id = ?');
             db.transaction(() => {
                 for (const ch of changes) upd.run(ch.after.type, ch.after.subcategory || null, ch.after.description, ch.after.note || null, ch.rule_id, ch.id);
+                for (const id of protectIds) prot.run(id);
             })();
         }
-        res.json({ examined: rows.length, changed: changes.filter(c => c.changed).length, changes: changes.filter(c => c.changed).slice(0, 200), applied: !dryRun });
+        const changedList = changes.filter(c => c.changed);
+        res.json({
+            examined: rows.length,
+            changed: changedList.length,
+            changeIds: changedList.map(c => c.id),
+            changes: changedList.slice(0, 1000),
+            protected: dryRun ? 0 : protectIds.length,
+            applied: !dryRun
+        });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
