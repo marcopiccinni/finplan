@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { LayoutDashboard, TrendingUp, TrendingDown, PiggyBank, Calculator as CalculatorIcon, FileSpreadsheet, Settings as SettingsIcon, RefreshCcw, BarChart3, Menu, X } from 'lucide-react';
+import { LayoutDashboard, TrendingUp, TrendingDown, PiggyBank, Calculator as CalculatorIcon, FileSpreadsheet, Settings as SettingsIcon, RefreshCcw, BarChart3, Menu, X, Users } from 'lucide-react';
 import Overview from './components/Overview';
 import Transactions from './components/Transactions';
 import Savings from './components/Savings';
@@ -9,11 +9,15 @@ import DataTools from './components/DataTools';
 import EstimatedExpenses from './components/EstimatedExpenses';
 import RecurringExpenses from './components/RecurringExpenses';
 import StatsPivot from './components/StatsPivot';
+import SharedExpenses from './components/SharedExpenses';
+import SplitDialog from './components/split/SplitDialog';
 
 function App() {
     const [activeTab, setActiveTab] = useState('overview');
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const [ruleDraft, setRuleDraft] = useState(null);
+    const [splitTxs, setSplitTxs] = useState(null);
+    const [openSplitEvent, setOpenSplitEvent] = useState(null);
 
     const createRuleFromTransaction = (draft) => {
         setRuleDraft(draft);
@@ -57,6 +61,7 @@ function App() {
         { id: 'entrate', label: 'Entrate', icon: TrendingUp },
         { id: 'uscite', label: 'Uscite', icon: TrendingDown },
         { id: 'dati', label: 'Import / Export', icon: FileSpreadsheet },
+        { id: 'condivise', label: 'Spese Condivise', icon: Users },
         { id: 'calcolatore', label: 'Calcolatore', icon: CalculatorIcon },
         { id: 'salvadanaio', label: 'Salvadanaio', icon: PiggyBank },
         { id: 'ricorrenti', label: 'Spese Ricorrenti', icon: RefreshCcw },
@@ -114,6 +119,7 @@ function App() {
                         globalFilters={filters}
                         setGlobalFilters={setFilters}
                         onCreateRule={createRuleFromTransaction}
+                        onSplit={setSplitTxs}
                     />
                 )}
                 {activeTab === 'uscite' && (
@@ -123,9 +129,18 @@ function App() {
                         globalFilters={filters}
                         setGlobalFilters={setFilters}
                         onCreateRule={createRuleFromTransaction}
+                        onSplit={setSplitTxs}
                     />
                 )}
                 {activeTab === 'dati' && <DataTools />}
+                {activeTab === 'condivise' && <SharedExpenses openEventId={openSplitEvent} clearOpenEvent={() => setOpenSplitEvent(null)} />}
+                {splitTxs && (
+                    <SplitDialog
+                        transactions={splitTxs}
+                        onClose={() => setSplitTxs(null)}
+                        onDone={(eventId) => { setSplitTxs(null); setOpenSplitEvent(eventId); setActiveTab('condivise'); }}
+                    />
+                )}
                 {activeTab === 'calcolatore' && <Calculator />}
                 {activeTab === 'salvadanaio' && <Savings />}
                 {activeTab === 'ricorrenti' && <RecurringExpenses />}
