@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Plus, Trash2, Edit2, Save, X, Star, Briefcase, AlertTriangle, Search, SlidersHorizontal, CornerDownRight } from 'lucide-react';
+import { Plus, Trash2, Edit2, Save, X, Star, Briefcase, AlertTriangle, Search, SlidersHorizontal, CornerDownRight, Eye } from 'lucide-react';
 import { api, MATCH_LABELS, emptyRule, RuleForm } from './RulesManager';
+import RuleMovements from './RuleMovements';
 
 // One screen per category: header, subcategories and the rules that lead to it.
 // The rules engine stays global (order matters across categories); here we only group the view.
@@ -21,6 +22,7 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
     const [renaming, setRenaming] = useState(null);
     const [newSub, setNewSub] = useState('');
     const [editingSub, setEditingSub] = useState(null);
+    const [detail, setDetail] = useState(null); // rule id whose movements are shown
 
     useEffect(() => {
         api('/api/rules/stats').then(d => setStats(d.rules || {})).catch(() => setStats({}));
@@ -65,6 +67,7 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
         const c = categories.find(x => x.id === cid);
         if (c) { setDir(c.direction); setSelected(c.id); } else { setDir(ruleDir(r) || dir); setSelected(NONE); }
         setEditing(null);
+        setDetail(ruleId);
     };
 
     // Open a rule for editing (from the test box)
@@ -152,11 +155,11 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
     const statsLine = (r) => {
         const st = stats[r.id];
         if (!st) return null;
-        if (!r.enabled) return <span className="muted">disattivata · corrisponderebbe a {st.matched}</span>;
+        if (!r.enabled) return <span className="muted" style={{ cursor: 'pointer' }} onClick={() => setDetail(detail === r.id ? null : r.id)}>disattivata · corrisponderebbe a {st.matched}</span>;
         const lost = conflicts(r);
         return (
             <span style={{ fontSize: '0.78rem' }}>
-                <span className="muted">vince {st.won}</span>
+                <span className="muted" style={{ cursor: 'pointer', textDecoration: 'underline dotted' }} onClick={() => setDetail(detail === r.id ? null : r.id)} title="Vedi i movimenti">vince {st.won}</span>
                 {lost.map(l => (
                     <span key={l.rule_id}>
                         {' · '}
@@ -211,10 +214,19 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
                         <Plus size={14} />
                     </button>
                 )}
+                <button className="btn-icon" title="Movimenti e cosa cambierebbe" onClick={() => setDetail(detail === r.id ? null : r.id)} style={{ color: detail === r.id ? 'var(--accent-purple)' : undefined }}><Eye size={14} /></button>
                 <button className="btn-icon" title="Modifica" onClick={() => setEditing(r.id)}><Edit2 size={14} /></button>
                 <button className="btn-icon" title="Elimina" onClick={() => remove(r)} style={{ color: 'var(--accent-red)' }}><Trash2 size={14} /></button>
             </div>
         </div>
+    );
+    const ruleBlock = (r, parent = null) => (
+        <React.Fragment key={r.id}>
+            {ruleRow(r, parent)}
+            {detail === r.id && editing !== r.id && (
+                <RuleMovements ruleId={r.id} onClose={() => setDetail(null)} onGoToRule={goToRule} onApplied={onChange} />
+            )}
+        </React.Fragment>
     );
 
     const mains = selected ? mainRulesFor(selected) : [];
@@ -352,8 +364,8 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
                             {mains.length === 0 && <p className="muted" style={{ fontStyle: 'italic' }}>Nessuna regola: aggiungine una qui sotto.</p>}
                             {mains.map(m => (
                                 <React.Fragment key={m.id}>
-                                    {ruleRow(m)}
-                                    {childrenOf(m.id).map(c => ruleRow(c, m))}
+                                    {ruleBlock(m)}
+                                    {childrenOf(m.id).map(c => ruleBlock(c, m))}
                                 </React.Fragment>
                             ))}
                         </div>

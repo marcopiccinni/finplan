@@ -1016,9 +1016,68 @@ app.post('/api/rules/preview-match', (req, res) => {
  * Re-apply rules to existing movements.
  * body: { scope: 'all' | 'unmatched' | 'period', dateFrom, dateTo, overwriteManual, dryRun, fields: ['category','subcategory','name','note'] }
  */
+// What re-applying the rules would do to one movement (only fields the matching rules define)
+const ALL_APPLY_FIELDS = ['category', 'subcategory', 'name', 'note'];
+const computeApply = (t, rules, fields = ALL_APPLY_FIELDS) => {
+    const text = t.raw_description || t.description;
+    const r = resolveRules(rules, { text, direction: t.direction, amount: t.amount });
+    if (!r) return null;
+    const f = r.fields;
+    const next = {
+        type: fields.includes('category') && f.category ? f.category : t.type,
+        subcategory: fields.includes('subcategory') && f.subcategory !== undefined ? (f.subcategory || null) : t.subcategory,
+        description: fields.includes('name') && f.name ? f.name : t.description,
+        note: fields.includes('note') && f.note ? f.note : t.note
+    };
+    const changed = next.type !== t.type || (next.subcategory || null) !== (t.subcategory || null) || next.description !== t.description || (next.note || null) !== (t.note || null);
+    return { next, changed, rule_id: r.rule_id, main_id: r.main.id, sub_id: r.sub ? r.sub.id : null };
+};
+
+// Movements matched by one rule: who classifies them now and what re-applying would change
+app.get('/api/rules/:id/movements', (req, res) => {
+    try {
+        const all = loadRules(db, { onlyEnabled: false });
+        const rule = all.find(r => r.id === Number(req.params.id));
+        if (!rule) return res.status(404).json({ error: 'Regola non trovata' });
+        const parent = rule.parent_id ? all.find(r => r.id === rule.parent_id) : null;
+        const enabled = getRules();
+        const byId = new Map(all.map(r => [r.id, r]));
+        const rows = db.prepare('SELECT * FROM transactions ORDER BY date DESC').all();
+        const items = [];
+        for (const t of rows) {
+            const tx = { text: t.raw_description || t.description, direction: t.direction, amount: t.amount };
+            if (parent && !ruleMatches(parent, tx)) continue;
+            if (!ruleMatches(rule, tx)) continue;
+            const c = computeApply(t, enabled);
+            const winnerId = c ? (rule.parent_id ? (c.main_id === rule.parent_id ? c.sub_id : c.main_id) : c.main_id) : null;
+            const wins = winnerId === rule.id;
+            const w = winnerId ? byId.get(winnerId) : null;
+            items.push({
+                id: t.id, date: t.date, amount: t.amount, direction: t.direction, raw_description: t.raw_description,
+                manual: !!t.manual,
+                before: { type: t.type, subcategory: t.subcategory, description: t.description, note: t.note },
+                after: c ? c.next : null,
+                changed: c ? c.changed : false,
+                wins,
+                winner: wins || !w ? null : { id: w.id, pattern: w.pattern, category_name: w.category_name || (w.parent_id ? byId.get(w.parent_id)?.category_name : null), parent_id: w.parent_id }
+            });
+        }
+        res.json({
+            rule: { id: rule.id, pattern: rule.pattern, enabled: !!rule.enabled },
+            total: items.length,
+            wins: items.filter(i => i.wins).length,
+            changes: items.filter(i => i.changed && !i.manual).length,
+            manualChanges: items.filter(i => i.changed && i.manual).length,
+            items: items.slice(0, 500)
+        });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 app.post('/api/rules/apply', (req, res) => {
     try {
         const { scope = 'all', dateFrom, dateTo, overwriteManual = false, dryRun = true, category } = req.body;
+        // Optional: only these movement ids (e.g. from the per-rule detail)
+        const onlyIds = Array.isArray(req.body.ids) && req.body.ids.length ? new Set(req.body.ids.map(Number)) : null;
         // Optional: only movements that are in, or would move into, one category ({ name, direction })
         const fields = Array.isArray(req.body.fields) && req.body.fields.length ? req.body.fields : ['category', 'subcategory', 'name', 'note'];
         let q = 'SELECT * FROM transactions WHERE 1=1';
@@ -1029,7 +1088,7 @@ app.post('/api/rules/apply', (req, res) => {
             if (dateFrom) { q += ' AND date >= ?'; params.push(dateFrom); }
             if (dateTo) { q += ' AND date <= ?'; params.push(dateTo); }
         }
-        const rows = db.prepare(q).all(...params);
+        const rows = db.prepare(q).all(...params).filter(t => !onlyIds || onlyIds.has(t.id));
         const rules = getRules();
         const changes = [];
         for (const t of rows) {
