@@ -13,9 +13,16 @@ import StatsPivot from './components/StatsPivot';
 function App() {
     const [activeTab, setActiveTab] = useState('overview');
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+    const [ruleDraft, setRuleDraft] = useState(null);
+
+    const createRuleFromTransaction = (draft) => {
+        setRuleDraft(draft);
+        setActiveTab('options');
+    };
     const [filters, setFilters] = useState({
         month: '',
         category: 'Tutte',
+        subcategory: '',
         search: '',
         dateFrom: '',
         dateTo: '',
@@ -30,6 +37,7 @@ function App() {
             ...prev,
             month: '',
             category: 'Tutte',
+            subcategory: '',
             search: '',
             dateFrom: '',
             dateTo: '',
@@ -105,6 +113,7 @@ function App() {
                         title="Gestione Entrate"
                         globalFilters={filters}
                         setGlobalFilters={setFilters}
+                        onCreateRule={createRuleFromTransaction}
                     />
                 )}
                 {activeTab === 'uscite' && (
@@ -113,6 +122,7 @@ function App() {
                         title="Gestione Uscite"
                         globalFilters={filters}
                         setGlobalFilters={setFilters}
+                        onCreateRule={createRuleFromTransaction}
                     />
                 )}
                 {activeTab === 'dati' && <DataTools />}
@@ -120,7 +130,7 @@ function App() {
                 {activeTab === 'salvadanaio' && <Savings />}
                 {activeTab === 'ricorrenti' && <RecurringExpenses />}
                 {activeTab === 'stime' && <EstimatedExpenses />}
-                {activeTab === 'options' && <Options setGlobalFilters={setFilters} />}
+                {activeTab === 'options' && <Options setGlobalFilters={setFilters} ruleDraft={ruleDraft} clearRuleDraft={() => setRuleDraft(null)} />}
             </div>
         </div>
     );

@@ -202,9 +202,73 @@ const migrations = {
     } catch (e) {
       if (!e.message.includes('duplicate column')) throw e;
     }
+  },
+  10: (db) => {
+    console.log('Applying Migration 10: Rules, subcategories, notes, configurable defaults');
+    const addCol = (table, def) => {
+      try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${def}`); }
+      catch (e) { if (!e.message.includes('duplicate column')) throw e; }
+    };
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS subcategories (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        category_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        UNIQUE(category_id, name),
+        FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        pattern TEXT NOT NULL,
+        match_type TEXT NOT NULL DEFAULT 'contains' CHECK(match_type IN ('contains','starts','exact','regex')),
+        direction TEXT CHECK(direction IN ('IN','OUT')),
+        amount_min REAL,
+        amount_max REAL,
+        category_id INTEGER,
+        subcategory_id INTEGER,
+        name TEXT,
+        note TEXT,
+        priority INTEGER NOT NULL DEFAULT 100,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE,
+        FOREIGN KEY (subcategory_id) REFERENCES subcategories(id) ON DELETE SET NULL
+      );
+    `);
+    addCol('transactions', 'subcategory TEXT');
+    addCol('transactions', 'note TEXT');
+    addCol('transactions', 'rule_id INTEGER');
+    addCol('transactions', 'manual INTEGER DEFAULT 0');
+    addCol('recurring_expenses', 'subcategory TEXT');
+    addCol('recurring_expenses', 'note TEXT');
+    addCol('estimated_expenses', 'subcategory TEXT');
+    addCol('estimated_expenses', 'note TEXT');
+    addCol('categories', 'is_default INTEGER DEFAULT 0');
+    addCol('categories', 'role TEXT');
+
+    // Existing keywords become "contains" rules
+    const hasKeywords = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='category_keywords'").get();
+    if (hasKeywords) {
+      db.exec(`
+        INSERT INTO rules (pattern, match_type, direction, category_id, priority)
+        SELECT k.keyword, 'contains', c.direction, c.id, 100
+        FROM category_keywords k JOIN categories c ON c.id = k.category_id;
+        DROP TABLE category_keywords;
+      `);
+    }
+
+    // Former hardcoded values become data
+    for (const dir of ['IN', 'OUT']) {
+      const altro = db.prepare("SELECT id FROM categories WHERE name = 'Altro' AND direction = ? ORDER BY id LIMIT 1").get(dir)
+        || db.prepare('SELECT id FROM categories WHERE direction = ? ORDER BY id LIMIT 1').get(dir);
+      if (altro) db.prepare('UPDATE categories SET is_default = 1 WHERE id = ?').run(altro.id);
+    }
+    db.exec(`
+      UPDATE categories SET role = 'salary' WHERE name = 'Stipendio' AND direction = 'IN';
+      INSERT OR IGNORE INTO settings (key, value) VALUES ('large_expense_threshold', '2000');
+    `);
   }
 };
-const TARGET_VERSION = 9; // Increment this number when making schema changes
+const TARGET_VERSION = 10; // Increment this number when making schema changes
 
 console.log(`Database version: ${currentVersion}. Target version: ${TARGET_VERSION}`);
 

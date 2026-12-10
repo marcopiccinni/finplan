@@ -98,7 +98,7 @@ export default function StatsPivot({ onNavigate }) {
     // Process data into hierarchical structure
     const processedData = (Array.isArray(data) ? data : []).reduce((acc, curr) => {
         if (!curr) return acc;
-        const { year, month, category, name, total } = curr;
+        const { year, month, category, subcategory, name, total } = curr;
         if (!year || !category) return acc;
 
         if (!acc[year]) acc[year] = { categories: {}, _monthlyTotals: new Array(12).fill(0) };
@@ -114,11 +114,18 @@ export default function StatsPivot({ onNavigate }) {
         if (!catObj.names[name]) {
             catObj.names[name] = new Array(12).fill(0);
         }
+        if (!catObj.subs) catObj.subs = {};
+        const subKey = subcategory || '';
+        if (!catObj.subs[subKey]) catObj.subs[subKey] = { names: {}, _monthlyTotals: new Array(12).fill(0) };
+        const subObj = catObj.subs[subKey];
+        if (!subObj.names[name]) subObj.names[name] = new Array(12).fill(0);
 
         const mNum = parseInt(month, 10);
         if (!isNaN(mNum) && mNum >= 1 && mNum <= 12) {
             const val = Number(total) || 0;
             catObj.names[name][mNum - 1] += val;
+            subObj.names[name][mNum - 1] += val;
+            subObj._monthlyTotals[mNum - 1] += val;
             catObj._monthlyTotals[mNum - 1] += val;
             acc[year]._monthlyTotals[mNum - 1] += val;
         }
@@ -166,7 +173,7 @@ export default function StatsPivot({ onNavigate }) {
                     </div>
                     <div>
                         <h2 style={{ margin: 0 }}>Statistiche Pivot</h2>
-                        <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-secondary)' }}>Analisi gerarchica mensile</p>
+                        <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--text-secondary)' }}>Categoria → sottocategoria → nome</p>
                     </div>
                 </div>
 
@@ -314,30 +321,73 @@ export default function StatsPivot({ onNavigate }) {
                                                             <td style={{ padding: '0.85rem 0.5rem', textAlign: 'center', fontWeight: 'bold', color: 'var(--accent-blue)' }}>{formatVal(catTotal)}</td>
                                                             <td style={{ padding: '0.85rem 1.5rem', textAlign: 'right', fontWeight: 'bold' }}>{formatVal(catTotal / getDivisor(year))}</td>
                                                         </tr>
-                                                        {isCatExpanded && Object.keys(catObj.names).sort((a, b) => {
-                                                            const tA = catObj.names[a].reduce((s, v) => s + v, 0);
-                                                            const tB = catObj.names[b].reduce((s, v) => s + v, 0);
-                                                            return tB - tA;
-                                                        }).map(ndesc => {
-                                                            const nTotals = catObj.names[ndesc];
-                                                            const nSum = nTotals.reduce((s, v) => s + v, 0);
-                                                            return (
-                                                                <tr key={ndesc} style={{ borderBottom: '1px solid rgba(255,255,255,0.02)', fontSize: '0.75rem', opacity: 0.8 }}>
-                                                                    <td style={{ padding: '0.5rem 1.5rem 0.5rem 3rem', fontStyle: 'italic' }}>
-                                                                        <div
-                                                                            onClick={() => onNavigate(direction, { search: ndesc })}
-                                                                            style={{ cursor: 'pointer', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                                                                            title={ndesc}
-                                                                        >
-                                                                            {ndesc}
-                                                                        </div>
-                                                                    </td>
-                                                                    {nTotals.map((v, i) => <td key={i} style={{ padding: '0.5rem', textAlign: 'center' }}>{formatVal(v)}</td>)}
-                                                                    <td style={{ padding: '0.5rem', textAlign: 'center', fontWeight: 'bold' }}>{formatVal(nSum)}</td>
-                                                                    <td style={{ padding: '0.5rem 1.5rem', textAlign: 'right' }}>{formatVal(nSum / getDivisor(year))}</td>
-                                                                </tr>
-                                                            );
-                                                        })}
+                                                        {isCatExpanded && (() => {
+                                                            const sum = (arr) => arr.reduce((t, v) => t + v, 0);
+                                                            const nameRows = (names, indent, extraFilters) => Object.keys(names)
+                                                                .sort((a, b) => sum(names[b]) - sum(names[a]))
+                                                                .map(ndesc => {
+                                                                    const nTotals = names[ndesc];
+                                                                    const nSum = sum(nTotals);
+                                                                    return (
+                                                                        <tr key={`${extraFilters.subcategory ?? ''}-${ndesc}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.02)', fontSize: '0.75rem', opacity: 0.8 }}>
+                                                                            <td style={{ padding: `0.5rem 1.5rem 0.5rem ${indent}`, fontStyle: 'italic' }}>
+                                                                                <div
+                                                                                    onClick={() => onNavigate(direction, { search: ndesc, category: cat, ...extraFilters })}
+                                                                                    style={{ cursor: 'pointer', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                                                                                    title={ndesc}
+                                                                                >
+                                                                                    {ndesc}
+                                                                                </div>
+                                                                            </td>
+                                                                            {nTotals.map((v, i) => <td key={i} style={{ padding: '0.5rem', textAlign: 'center' }}>{formatVal(v)}</td>)}
+                                                                            <td style={{ padding: '0.5rem', textAlign: 'center', fontWeight: 'bold' }}>{formatVal(nSum)}</td>
+                                                                            <td style={{ padding: '0.5rem 1.5rem', textAlign: 'right' }}>{formatVal(nSum / getDivisor(year))}</td>
+                                                                        </tr>
+                                                                    );
+                                                                });
+                                                            const subKeys = Object.keys(catObj.subs || {});
+                                                            const hasSubs = subKeys.some(k => k !== '');
+                                                            if (!hasSubs) return nameRows(catObj.names, '3rem', {});
+                                                            return subKeys
+                                                                .sort((a, b) => (a === '') - (b === '') || sum(catObj.subs[b]._monthlyTotals) - sum(catObj.subs[a]._monthlyTotals))
+                                                                .map(subKey => {
+                                                                    const subObj = catObj.subs[subKey];
+                                                                    const subTotal = sum(subObj._monthlyTotals);
+                                                                    const subExpKey = `${year}-${cat}-sub-${subKey}`;
+                                                                    const isSubExpanded = expandedCategories[subExpKey];
+                                                                    return (
+                                                                        <React.Fragment key={subExpKey}>
+                                                                            <tr style={{ borderBottom: '1px solid rgba(255,255,255,0.03)', fontSize: '0.8rem' }}>
+                                                                                <td style={{ padding: '0.6rem 1.5rem 0.6rem 2.25rem', fontWeight: 600 }}>
+                                                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                                                        <button
+                                                                                            onClick={() => setExpandedCategories(prev => ({ ...prev, [subExpKey]: !prev[subExpKey] }))}
+                                                                                            style={{ background: 'none', border: 'none', color: 'var(--accent-purple)', cursor: 'pointer', padding: 0, display: 'flex' }}
+                                                                                        >
+                                                                                            {isSubExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                                                                        </button>
+                                                                                        <span
+                                                                                            onClick={() => subKey && onNavigate(direction, { category: cat, subcategory: subKey })}
+                                                                                            style={{ cursor: subKey ? 'pointer' : 'default', color: subKey ? 'var(--accent-purple)' : 'var(--text-secondary)', fontStyle: subKey ? 'normal' : 'italic' }}
+                                                                                        >
+                                                                                            {subKey || 'senza sottocategoria'}
+                                                                                        </span>
+                                                                                    </div>
+                                                                                </td>
+                                                                                {subObj._monthlyTotals.map((v, i) => (
+                                                                                    <td key={i} style={{ padding: '0.6rem 0.5rem', textAlign: 'center', cursor: v && subKey ? 'pointer' : 'default' }}
+                                                                                        onClick={() => v && subKey && onNavigate(direction, { category: cat, subcategory: subKey, month: `${year}-${(i + 1).toString().padStart(2, '0')}` })}>
+                                                                                        {formatVal(v)}
+                                                                                    </td>
+                                                                                ))}
+                                                                                <td style={{ padding: '0.6rem 0.5rem', textAlign: 'center', fontWeight: 'bold', color: 'var(--accent-purple)' }}>{formatVal(subTotal)}</td>
+                                                                                <td style={{ padding: '0.6rem 1.5rem', textAlign: 'right' }}>{formatVal(subTotal / getDivisor(year))}</td>
+                                                                            </tr>
+                                                                            {isSubExpanded && nameRows(subObj.names, '4rem', subKey ? { subcategory: subKey } : {})}
+                                                                        </React.Fragment>
+                                                                    );
+                                                                });
+                                                        })()}
                                                     </React.Fragment>
                                                 );
                                             })

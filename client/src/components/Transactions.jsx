@@ -1,18 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { Trash2, CheckSquare, Square, RefreshCcw, ArrowUpDown, ArrowUp, ArrowDown, SlidersHorizontal, X } from 'lucide-react';
+import { Trash2, CheckSquare, Square, RefreshCcw, ArrowUpDown, ArrowUp, ArrowDown, X, Wand2, Users, StickyNote } from 'lucide-react';
 
-export default function Transactions({ direction, title, globalFilters, setGlobalFilters }) {
+export default function Transactions({ direction, title, globalFilters, setGlobalFilters, onCreateRule, onSplit }) {
     const [items, setItems] = useState([]);
     const [categories, setCategories] = useState([]);
     const [selectedIds, setSelectedIds] = useState([]);
     const [sortConfig, setSortConfig] = useState({ key: 'date', direction: 'DESC' });
     const [lastRefresh, setLastRefresh] = useState(Date.now());
     const [batchDescription, setBatchDescription] = useState('');
+    const [batchNote, setBatchNote] = useState('');
     const [form, setForm] = useState({
         date: new Date().toISOString().split('T')[0],
         amount: '',
         type: '',
+        subcategory: '',
         description: '',
+        note: '',
         recurring: false
     });
 
@@ -21,6 +24,8 @@ export default function Transactions({ direction, title, globalFilters, setGloba
         dateFrom: '',
         dateTo: '',
         tipo: 'Tutte',
+        sottocategoria: '',
+        nota: '',
         nome: '',
         exactMatch: false,
         descrizione: '',
@@ -54,6 +59,8 @@ export default function Transactions({ direction, title, globalFilters, setGloba
         if (advFilters.dateFrom) queryParams.set('dateFrom', advFilters.dateFrom);
         if (advFilters.dateTo) queryParams.set('dateTo', advFilters.dateTo);
         if (advFilters.tipo && advFilters.tipo !== 'Tutte') queryParams.set('type', advFilters.tipo);
+        if (advFilters.sottocategoria) queryParams.set('subcategory', advFilters.sottocategoria);
+        if (advFilters.nota) queryParams.set('note', advFilters.nota.trim());
         if (advFilters.nome) {
             queryParams.set('name', advFilters.nome.trim());
             if (advFilters.exactMatch) queryParams.set('exact', 'true');
@@ -91,6 +98,8 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                 dateFrom: globalFilters.dateFrom || '',
                 dateTo: globalFilters.dateTo || '',
                 tipo: globalFilters.category || 'Tutte',
+                sottocategoria: globalFilters.subcategory || '',
+                nota: '',
                 nome: globalFilters.name || globalFilters.search || '',
                 exactMatch: globalFilters.exact === true || globalFilters.exact === 'true' || false,
                 descrizione: globalFilters.description || '',
@@ -122,11 +131,11 @@ export default function Transactions({ direction, title, globalFilters, setGloba
     const filteredItems = getFilteredItems();
 
     const hasActiveAdvFilters = advFilters.dateFrom || advFilters.dateTo ||
-        advFilters.tipo !== 'Tutte' || advFilters.nome || advFilters.exactMatch || advFilters.descrizione ||
+        advFilters.tipo !== 'Tutte' || advFilters.sottocategoria || advFilters.nota || advFilters.nome || advFilters.exactMatch || advFilters.descrizione ||
         advFilters.amountMin !== '' || advFilters.amountMax !== '';
 
     const resetAdvFilters = () => setAdvFilters({
-        dateFrom: '', dateTo: '', tipo: 'Tutte', nome: '', exactMatch: false, descrizione: '', amountMin: '', amountMax: ''
+        dateFrom: '', dateTo: '', tipo: 'Tutte', sottocategoria: '', nota: '', nome: '', exactMatch: false, descrizione: '', amountMin: '', amountMax: ''
     });
 
     const handleSubmit = (e) => {
@@ -137,7 +146,7 @@ export default function Transactions({ direction, title, globalFilters, setGloba
             body: JSON.stringify({ ...form, direction })
         }).then(() => {
             fetchItems();
-            setForm({ ...form, amount: '', description: '' });
+            setForm({ ...form, amount: '', description: '', note: '' });
         });
     };
 
@@ -147,8 +156,15 @@ export default function Transactions({ direction, title, globalFilters, setGloba
             .then(() => fetchItems());
     };
 
+    const subsFor = (catName) => categories.find(c => c.name === catName)?.subcategories || [];
+
     const handleUpdate = (id, field, value) => {
-        setItems(items.map(i => i.id === id ? { ...i, [field]: value } : i));
+        setItems(prev => prev.map(i => {
+            if (i.id !== id) return i;
+            const next = { ...i, [field]: value };
+            if (field === 'type' && !subsFor(value).some(s => s.name === i.subcategory)) next.subcategory = null;
+            return next;
+        }));
 
         fetch(`/api/transactions/${id}`, {
             method: 'PUT',
@@ -157,6 +173,48 @@ export default function Transactions({ direction, title, globalFilters, setGloba
         }).catch(err => {
             console.error(err);
             fetchItems();
+        });
+    };
+
+    // Save text fields only when they actually changed (avoids marking rows as manually edited on blur)
+    const originalValues = React.useRef({});
+    const rememberOriginal = (id, field, value) => { originalValues.current[`${id}:${field}`] = value ?? ''; };
+    const saveIfChanged = (id, field, value) => {
+        const key = `${id}:${field}`;
+        if (key in originalValues.current && originalValues.current[key] === (value ?? '')) return;
+        handleUpdate(id, field, value);
+    };
+
+    const handleBatch = (updates, message) => {
+        if (selectedIds.length === 0) return;
+        if (!confirm(message)) return;
+        fetch('/api/transactions/batch/update', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: selectedIds, updates })
+        }).then(res => {
+            if (res.ok) {
+                fetchItems();
+                setSelectedIds([]);
+                setBatchNote('');
+            }
+        });
+    };
+
+    const selectedCategories = [...new Set(items.filter(i => selectedIds.includes(i.id)).map(i => i.type))];
+    const batchSubs = selectedCategories.length === 1 ? subsFor(selectedCategories[0]) : [];
+
+    const createRuleFrom = (item) => {
+        const cat = categories.find(c => c.name === item.type);
+        const sub = cat?.subcategories.find(s => s.name === item.subcategory);
+        onCreateRule && onCreateRule({
+            pattern: (item.raw_description || item.description || '').trim().replace(/\s+/g, ' ').slice(0, 40).toUpperCase(),
+            match_type: 'contains',
+            direction,
+            category_id: cat ? cat.id : '',
+            subcategory_id: sub ? sub.id : '',
+            name: item.description || '',
+            note: item.note || ''
         });
     };
 
@@ -206,6 +264,8 @@ export default function Transactions({ direction, title, globalFilters, setGloba
             body: JSON.stringify({
                 name: item.description,
                 category: item.type,
+                subcategory: item.subcategory || null,
+                note: item.note || null,
                 amount: item.amount,
                 day_of_month: item.date.split('-')[2] || 1,
                 description: item.raw_description || ''
@@ -275,6 +335,7 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                     padding: '1rem',
                     display: 'flex',
                     alignItems: 'center',
+                    flexWrap: 'wrap',
                     gap: '1rem',
                     background: 'rgba(139, 92, 246, 0.2)',
                     border: '1px solid var(--accent-purple)',
@@ -315,6 +376,32 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                         <option value="" disabled>Seleziona...</option>
                         {categoryNames.map(c => <option key={c} value={c}>{c}</option>)}
                     </select>
+                    {batchSubs.length > 0 && (
+                        <select
+                            onChange={(e) => handleBatch({ subcategory: e.target.value }, `Assegnare la sottocategoria "${e.target.value || 'nessuna'}" a ${selectedIds.length} transazioni?`)}
+                            style={{ ...selectStyle, padding: '0.25rem 0.5rem' }}
+                            value="__"
+                        >
+                            <option value="__" disabled>Sottocategoria...</option>
+                            <option value="">(nessuna)</option>
+                            {batchSubs.map(s => <option key={s.id} value={s.name}>{s.name}</option>)}
+                        </select>
+                    )}
+                    <input
+                        type="text"
+                        placeholder="Nota..."
+                        value={batchNote}
+                        onChange={(e) => setBatchNote(e.target.value)}
+                        style={{ ...selectStyle, padding: '0.25rem 0.5rem', width: '150px' }}
+                    />
+                    <button onClick={() => handleBatch({ note: batchNote }, `Impostare la nota su ${selectedIds.length} transazioni?`)} className="btn btn-secondary" style={{ padding: '0.25rem 0.75rem', fontSize: '0.875rem' }}>
+                        Nota
+                    </button>
+                    {onSplit && (
+                        <button onClick={() => onSplit(items.filter(i => selectedIds.includes(i.id)))} className="btn btn-secondary" style={{ padding: '0.25rem 0.75rem', fontSize: '0.875rem', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+                            <Users size={14} /> Dividi
+                        </button>
+                    )}
                     <button onClick={() => setSelectedIds([])} className="btn" style={{ padding: '0.25rem 0.75rem', fontSize: '0.875rem' }}>Deseleziona</button>
                 </div>
             )}
@@ -354,10 +441,31 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                     <div>
                         <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.78rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Tipo / Categoria</label>
                         <select value={advFilters.tipo}
-                            onChange={e => setAdvFilters(f => ({ ...f, tipo: e.target.value }))}
+                            onChange={e => setAdvFilters(f => ({ ...f, tipo: e.target.value, sottocategoria: '' }))}
                             style={inputFilterStyle}>
                             {filterOptions.map(c => <option key={c} value={c}>{c}</option>)}
                         </select>
+                    </div>
+
+                    {/* Sottocategoria */}
+                    {subsFor(advFilters.tipo).length > 0 && (
+                        <div>
+                            <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.78rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Sottocategoria</label>
+                            <select value={advFilters.sottocategoria}
+                                onChange={e => setAdvFilters(f => ({ ...f, sottocategoria: e.target.value }))}
+                                style={inputFilterStyle}>
+                                <option value="">Tutte</option>
+                                {subsFor(advFilters.tipo).map(s => <option key={s.id} value={s.name}>{s.name}</option>)}
+                            </select>
+                        </div>
+                    )}
+
+                    {/* Nota */}
+                    <div>
+                        <label style={{ display: 'block', marginBottom: '0.3rem', fontSize: '0.78rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Nota</label>
+                        <input type="text" placeholder="Cerca nelle note..." value={advFilters.nota}
+                            onChange={e => setAdvFilters(f => ({ ...f, nota: e.target.value }))}
+                            style={inputFilterStyle} />
                     </div>
 
                     {/* Nome */}
@@ -430,14 +538,27 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                     </div>
                     <div>
                         <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>Tipo</label>
-                        <select value={form.type} onChange={e => setForm({ ...form, type: e.target.value })} required style={selectStyle}>
+                        <select value={form.type} onChange={e => setForm({ ...form, type: e.target.value, subcategory: '' })} required style={selectStyle}>
                             <option value="">Seleziona...</option>
                             {categoryNames.map(c => <option key={c} value={c}>{c}</option>)}
                         </select>
                     </div>
+                    {subsFor(form.type).length > 0 && (
+                        <div>
+                            <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>Sottocategoria</label>
+                            <select value={form.subcategory} onChange={e => setForm({ ...form, subcategory: e.target.value })} style={selectStyle}>
+                                <option value="">(nessuna)</option>
+                                {subsFor(form.type).map(s => <option key={s.id} value={s.name}>{s.name}</option>)}
+                            </select>
+                        </div>
+                    )}
                     <div>
                         <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>Nome</label>
                         <input type="text" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} />
+                    </div>
+                    <div>
+                        <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.875rem', color: 'var(--text-secondary)' }}>Nota</label>
+                        <input type="text" value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} />
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', height: '100%', paddingBottom: '1rem' }}>
                         <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
@@ -506,13 +627,24 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                                         >
                                             {categoryNames.map(c => <option key={c} value={c}>{c}</option>)}
                                         </select>
+                                        {subsFor(item.type).length > 0 && (
+                                            <select
+                                                value={item.subcategory || ''}
+                                                onChange={(e) => handleUpdate(item.id, 'subcategory', e.target.value || null)}
+                                                style={{ ...selectStyle, padding: '0.2rem 0.5rem', fontSize: '0.78rem', maxWidth: '180px', marginTop: '0.35rem', background: 'rgba(255,255,255,0.05)', display: 'block' }}
+                                            >
+                                                <option value="">— sottocategoria —</option>
+                                                {subsFor(item.type).map(s => <option key={s.id} value={s.name}>{s.name}</option>)}
+                                            </select>
+                                        )}
                                     </td>
                                     {/* Nome (editable short description) */}
                                     <td style={{ padding: '1rem', minWidth: '200px' }}>
                                         <textarea
                                             value={item.description}
                                             onChange={(e) => setItems(items.map(i => i.id === item.id ? { ...i, description: e.target.value } : i))}
-                                            onBlur={(e) => handleUpdate(item.id, 'description', e.target.value)}
+                                            onFocus={(e) => rememberOriginal(item.id, 'description', e.target.value)}
+                                            onBlur={(e) => saveIfChanged(item.id, 'description', e.target.value)}
                                             rows={1}
                                             style={{
                                                 background: 'transparent',
@@ -535,6 +667,22 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                                                 e.target.style.height = e.target.scrollHeight + 'px';
                                             }}
                                         />
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', marginTop: '4px' }}>
+                                            <StickyNote size={12} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                                            <input
+                                                value={item.note || ''}
+                                                placeholder="nota…"
+                                                onFocus={(e) => rememberOriginal(item.id, 'note', e.target.value)}
+                                                onChange={(e) => setItems(items.map(i => i.id === item.id ? { ...i, note: e.target.value } : i))}
+                                                onBlur={(e) => saveIfChanged(item.id, 'note', e.target.value)}
+                                                style={{ background: 'transparent', border: 'none', padding: 0, fontSize: '0.8rem', color: 'var(--text-secondary)', fontStyle: item.note ? 'normal' : 'italic' }}
+                                            />
+                                        </div>
+                                        {!!item.split_expense_id && (
+                                            <span className="chip blue" style={{ marginTop: '4px' }} title="Collegato a spese condivise">
+                                                <Users size={11} /> {item.split_event_name || 'Spesa condivisa'}
+                                            </span>
+                                        )}
                                         {!!item.recurring && (
                                             <span style={{ fontSize: '0.7rem', color: 'var(--accent-purple)', fontWeight: 'bold', textTransform: 'uppercase', display: 'block', marginTop: '4px' }}>
                                                 Ricorrente
@@ -567,6 +715,16 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                                     {/* Azioni */}
                                     <td style={{ padding: '1rem' }}>
                                         <div style={{ display: 'flex', gap: '0.4rem' }}>
+                                            {onCreateRule && (
+                                                <button onClick={() => createRuleFrom(item)} className="btn" style={{ padding: '0.5rem', background: 'rgba(129, 140, 248, 0.12)', color: 'var(--accent-purple)' }} title="Crea regola da questo movimento">
+                                                    <Wand2 size={16} />
+                                                </button>
+                                            )}
+                                            {onSplit && (
+                                                <button onClick={() => onSplit([item])} className="btn" style={{ padding: '0.5rem', background: 'rgba(52, 211, 153, 0.1)', color: 'var(--accent-green)' }} title="Dividi con altre persone">
+                                                    <Users size={16} />
+                                                </button>
+                                            )}
                                             {direction === 'OUT' && (
                                                 <button onClick={() => handleSaveAsRecurring(item)} className="btn" style={{ padding: '0.5rem', background: 'rgba(56, 189, 248, 0.1)', color: 'var(--accent-blue)' }} title="Salva come Ricorrente">
                                                     <RefreshCcw size={16} />

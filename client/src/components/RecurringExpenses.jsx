@@ -3,11 +3,13 @@ import { RefreshCcw, Plus, Trash2, Edit2, X, Wallet, TrendingDown } from 'lucide
 
 export default function RecurringExpenses() {
     const [templates, setTemplates] = useState([]);
-    const [categories, setCategories] = useState([]); // Dynamic categories
+    const [categories, setCategories] = useState([]); // Dynamic categories (names)
+    const [catObjs, setCatObjs] = useState([]);
+    const subsFor = (name) => catObjs.find(c => c.name === name)?.subcategories || [];
     const [loading, setLoading] = useState(true);
     const [editingTemplate, setEditingTemplate] = useState(null);
     const [form, setForm] = useState({
-        name: '', category: '', amount: '', min_amount: '', max_amount: '', day_of_month: '1', description: ''
+        name: '', category: '', subcategory: '', amount: '', min_amount: '', max_amount: '', day_of_month: '1', description: ''
     });
 
     const fetchData = () => {
@@ -17,7 +19,9 @@ export default function RecurringExpenses() {
             fetch(`/api/categories?_t=${Date.now()}`).then(res => res.json())
         ]).then(([templatesData, catsData]) => {
             setTemplates(templatesData);
-            setCategories(catsData.filter(c => c.direction === 'OUT').map(c => c.name));
+            const outCats = catsData.filter(c => c.direction === 'OUT');
+            setCatObjs(outCats);
+            setCategories(outCats.map(c => c.name));
             setLoading(false);
         }).catch(err => {
             console.error(err);
@@ -35,7 +39,7 @@ export default function RecurringExpenses() {
             body: JSON.stringify(form)
         }).then(() => {
             fetchData();
-            setForm({ name: '', category: '', amount: '', min_amount: '', max_amount: '', day_of_month: '1', description: '' });
+            setForm({ name: '', category: '', subcategory: '', amount: '', min_amount: '', max_amount: '', day_of_month: '1', description: '' });
         });
     };
 
@@ -96,11 +100,20 @@ export default function RecurringExpenses() {
                     </div>
                     <div>
                         <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Categoria</label>
-                        <select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })} required style={selectStyle}>
+                        <select value={form.category} onChange={e => setForm({ ...form, category: e.target.value, subcategory: '' })} required style={selectStyle}>
                             <option value="">Seleziona...</option>
                             {categories.map(c => <option key={c} value={c}>{c}</option>)}
                         </select>
                     </div>
+                    {subsFor(form.category).length > 0 && (
+                        <div>
+                            <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Sottocategoria</label>
+                            <select value={form.subcategory} onChange={e => setForm({ ...form, subcategory: e.target.value })} style={selectStyle}>
+                                <option value="">(nessuna)</option>
+                                {subsFor(form.category).map(sc => <option key={sc.id} value={sc.name}>{sc.name}</option>)}
+                            </select>
+                        </div>
+                    )}
                     <div>
                         <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Importo Atteso (€)</label>
                         <input type="number" step="0.01" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} required />
@@ -130,7 +143,7 @@ export default function RecurringExpenses() {
                         </div>
                         <h4 style={{ margin: '0 0 0.5rem 0' }}>{template.name}</h4>
                         <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
-                            <span className="badge">{template.category}</span>
+                            <span className="badge">{template.category}{template.subcategory ? ` › ${template.subcategory}` : ''}</span>
                             {template.day_of_month && <span style={{ marginLeft: '1rem' }}>Giorno del mese: {template.day_of_month}</span>}
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -158,9 +171,15 @@ export default function RecurringExpenses() {
                         <h3 style={{ margin: '0 0 1.5rem 0' }}>Modifica Spesa Ricorrente</h3>
                         <form onSubmit={handleEditSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.2rem' }}>
                             <input value={editingTemplate.name} onChange={e => setEditingTemplate({ ...editingTemplate, name: e.target.value })} placeholder="Nome" required />
-                            <select value={editingTemplate.category} onChange={e => setEditingTemplate({ ...editingTemplate, category: e.target.value })} style={selectStyle} required>
+                            <select value={editingTemplate.category} onChange={e => setEditingTemplate({ ...editingTemplate, category: e.target.value, subcategory: '' })} style={selectStyle} required>
                                 {categories.map(c => <option key={c} value={c}>{c}</option>)}
                             </select>
+                            {subsFor(editingTemplate.category).length > 0 && (
+                                <select value={editingTemplate.subcategory || ''} onChange={e => setEditingTemplate({ ...editingTemplate, subcategory: e.target.value })} style={selectStyle}>
+                                    <option value="">(nessuna sottocategoria)</option>
+                                    {subsFor(editingTemplate.category).map(sc => <option key={sc.id} value={sc.name}>{sc.name}</option>)}
+                                </select>
+                            )}
                             <input type="number" step="0.01" value={editingTemplate.amount} onChange={e => setEditingTemplate({ ...editingTemplate, amount: e.target.value })} placeholder="Importo Atteso" required />
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
                                 <input type="number" step="0.01" value={editingTemplate.min_amount || ''} onChange={e => setEditingTemplate({ ...editingTemplate, min_amount: e.target.value })} placeholder="Min" />

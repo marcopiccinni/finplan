@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import bodyParser from 'body-parser';
 import db from './db.js';
+import { loadRules, classify, getDefaultCategory, ruleMatches, isValidRegex, defaultName } from './rules.js';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 import path from 'path';
@@ -23,41 +24,14 @@ const parseLocalFloat = (val) => {
     return isNaN(parsed) ? 0 : parsed;
 };
 
-// Category mapping logic using DB keywords
-let categoryCache = null;
-const refreshCategoryCache = () => {
-    try {
-        const categories = db.prepare('SELECT * FROM categories').all();
-        const keywords = db.prepare('SELECT * FROM category_keywords').all();
-        categoryCache = categories.map(cat => ({
-            ...cat,
-            keywords: keywords.filter(k => k.category_id === cat.id).map(k => k.keyword.toUpperCase())
-        }));
-        console.log(`[Cache] Category keywords cache refreshed. Total categories: ${categoryCache.length}`);
-    } catch (e) {
-        console.error('[Cache] Error refreshing category cache:', e.message);
-        categoryCache = [];
-    }
+// Rules cache (classification of bank descriptions)
+let rulesCache = null;
+const getRules = () => {
+    if (!rulesCache) rulesCache = loadRules(db);
+    return rulesCache;
 };
-
-const cleanDescription = (desc, direction) => {
-    if (!desc) return { t: 'Altro', d: '' };
-    const d = desc.toString().toUpperCase();
-
-    if (!categoryCache) refreshCategoryCache();
-
-    for (const cat of categoryCache) {
-        if (cat.direction === direction) {
-            for (const keyword of cat.keywords) {
-                if (d.includes(keyword)) {
-                    return { t: cat.name, d: desc.toString().trim().substring(0, 50) };
-                }
-            }
-        }
-    }
-
-    return { t: 'Altro', d: desc.toString().trim().substring(0, 50) };
-};
+const invalidateRules = () => { rulesCache = null; };
+const classifyTx = (text, direction, amount) => classify(db, getRules(), { text, direction, amount });
 
 // --- ROUTES ---
 
@@ -87,6 +61,14 @@ app.get('/api/transactions', (req, res) => {
         query += " AND type = ?";
         params.push(type);
     }
+    if (req.query.subcategory) {
+        query += " AND subcategory = ?";
+        params.push(req.query.subcategory);
+    }
+    if (req.query.note) {
+        query += " AND note LIKE ?";
+        params.push(`%${req.query.note.trim()}%`);
+    }
     if (name) {
         if (exact === 'true') {
             query += " AND description = ? COLLATE NOCASE";
@@ -110,7 +92,7 @@ app.get('/api/transactions', (req, res) => {
     }
 
     // Sorting logic
-    const allowedSortFields = ['date', 'amount', 'type', 'description', 'direction', 'raw_description', 'value_date', 'accounting_date'];
+    const allowedSortFields = ['date', 'amount', 'type', 'subcategory', 'note', 'description', 'direction', 'raw_description', 'value_date', 'accounting_date'];
     const sortField = allowedSortFields.includes(sortBy) ? sortBy : 'date';
     const order = (sortOrder === 'ASC' || sortOrder === 'DESC') ? sortOrder : 'DESC';
 
@@ -128,13 +110,25 @@ app.get('/api/transactions', (req, res) => {
 });
 
 app.post('/api/transactions', (req, res) => {
-    const { date, amount, direction, type, description, raw_description, recurring } = req.body;
-    const stmt = db.prepare(`
-    INSERT INTO transactions (date, amount, direction, type, description, raw_description, recurring)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `);
-    const info = stmt.run(date, amount, direction, type, description, raw_description || description, recurring ? 1 : 0);
-    res.json({ id: info.lastInsertRowid });
+    try {
+        const { date, amount, direction, type, subcategory, note, description, raw_description, recurring } = req.body;
+        const raw = raw_description || description || '';
+        const auto = classifyTx(raw, direction, parseFloat(amount));
+        const info = db.prepare(`
+            INSERT INTO transactions (date, amount, direction, type, subcategory, description, note, raw_description, recurring, rule_id, manual)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+            date, amount, direction,
+            type || auto.category,
+            subcategory !== undefined ? (subcategory || null) : (type ? null : auto.subcategory),
+            description || auto.name,
+            note !== undefined ? (note || null) : auto.note,
+            raw, recurring ? 1 : 0,
+            type ? null : auto.rule_id,
+            type ? 1 : 0
+        );
+        res.json({ id: info.lastInsertRowid });
+    } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 app.delete('/api/transactions/:id', (req, res) => {
@@ -143,31 +137,50 @@ app.delete('/api/transactions/:id', (req, res) => {
     res.json({ success: true });
 });
 
-app.put('/api/transactions/:id', (req, res) => {
-    const { type, description, amount, date } = req.body;
+// Fields editable by the user. Editing classification fields marks the row as manual,
+// so re-applying rules will not overwrite it unless explicitly requested.
+const EDITABLE_TX_FIELDS = ['type', 'subcategory', 'description', 'note', 'amount', 'date'];
+const CLASSIFICATION_FIELDS = ['type', 'subcategory', 'description', 'note'];
+
+const buildTxUpdate = (body) => {
     const updates = [];
     const params = [];
-    if (type) { updates.push('type = ?'); params.push(type); }
-    if (description) { updates.push('description = ?'); params.push(description); }
-    if (amount) { updates.push('amount = ?'); params.push(amount); }
-    if (date) { updates.push('date = ?'); params.push(date); }
-    params.push(req.params.id);
-    const stmt = db.prepare(`UPDATE transactions SET ${updates.join(', ')} WHERE id = ?`);
-    stmt.run(...params);
-    res.json({ success: true });
+    for (const f of EDITABLE_TX_FIELDS) {
+        if (body[f] === undefined) continue;
+        let v = body[f];
+        if (f === 'amount') v = parseFloat(v);
+        if ((f === 'subcategory' || f === 'note') && (v === '' || v === null)) v = null;
+        updates.push(`${f} = ?`);
+        params.push(v);
+    }
+    if (CLASSIFICATION_FIELDS.some(f => body[f] !== undefined)) updates.push('manual = 1');
+    if (body.type !== undefined && body.subcategory === undefined) {
+        // Changing category drops a subcategory that does not belong to it
+        updates.push(`subcategory = CASE WHEN EXISTS (SELECT 1 FROM subcategories s JOIN categories c ON c.id = s.category_id WHERE s.name = transactions.subcategory AND c.name = ? AND c.direction = transactions.direction) THEN subcategory ELSE NULL END`);
+        params.push(body.type);
+    }
+    return { updates, params };
+};
+
+app.put('/api/transactions/:id', (req, res) => {
+    try {
+        const { updates, params } = buildTxUpdate(req.body);
+        if (!updates.length) return res.json({ success: true });
+        db.prepare(`UPDATE transactions SET ${updates.join(', ')} WHERE id = ?`).run(...params, req.params.id);
+        res.json({ success: true });
+    } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 app.put('/api/transactions/batch/update', (req, res) => {
-    const { ids, updates } = req.body;
-    if (!ids || !ids.length || !updates) return res.status(400).json({ error: 'Invalid batch update request' });
-    const keys = Object.keys(updates);
-    if (!keys.length) return res.json({ success: true });
-    const setClause = keys.map(k => `${k} = ?`).join(', ');
-    const values = keys.map(k => updates[k]);
-    const placeholders = ids.map(() => '?').join(',');
-    const stmt = db.prepare(`UPDATE transactions SET ${setClause} WHERE id IN (${placeholders})`);
-    stmt.run(...values, ...ids);
-    res.json({ success: true });
+    const { ids, updates: body } = req.body;
+    if (!ids || !ids.length || !body) return res.status(400).json({ error: 'Invalid batch update request' });
+    try {
+        const { updates, params } = buildTxUpdate(body);
+        if (!updates.length) return res.json({ success: true });
+        const placeholders = ids.map(() => '?').join(',');
+        db.prepare(`UPDATE transactions SET ${updates.join(', ')} WHERE id IN (${placeholders})`).run(...params, ...ids);
+        res.json({ success: true });
+    } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 app.delete('/api/transactions/batch/month', (req, res) => {
@@ -198,12 +211,12 @@ app.get('/api/estimated', (req, res) => {
 
 app.post('/api/estimated', (req, res) => {
     try {
-        const { date, amount, direction, category, description } = req.body;
+        const { date, amount, direction, category, subcategory, note, description } = req.body;
         const stmt = db.prepare(`
-            INSERT INTO estimated_expenses (date, amount, direction, category, description)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO estimated_expenses (date, amount, direction, category, subcategory, note, description)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
         `);
-        const info = stmt.run(date, amount, direction, category, description);
+        const info = stmt.run(date, amount, direction, category || getDefaultCategory(db, direction), subcategory || null, note || null, description);
         res.json({ id: info.lastInsertRowid });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
@@ -273,15 +286,16 @@ app.get('/api/recurring', (req, res) => {
 });
 
 app.post('/api/recurring', (req, res) => {
-    const { name, category, amount, min_amount, max_amount, day_of_month, description } = req.body;
-    console.log('Creating recurring expense:', req.body);
+    const { name, category, subcategory, note, amount, min_amount, max_amount, day_of_month, description } = req.body;
     const stmt = db.prepare(`
-        INSERT INTO recurring_expenses (name, category, amount, min_amount, max_amount, day_of_month, description)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO recurring_expenses (name, category, subcategory, note, amount, min_amount, max_amount, day_of_month, description)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const info = stmt.run(
         name,
-        category,
+        category || getDefaultCategory(db, 'OUT'),
+        subcategory || null,
+        note || null,
         parseFloat(amount),
         min_amount ? parseFloat(min_amount) : null,
         max_amount ? parseFloat(max_amount) : null,
@@ -292,11 +306,13 @@ app.post('/api/recurring', (req, res) => {
 });
 
 app.put('/api/recurring/:id', (req, res) => {
-    const { name, category, amount, min_amount, max_amount, day_of_month, description } = req.body;
+    const { name, category, subcategory, note, amount, min_amount, max_amount, day_of_month, description } = req.body;
     const fields = [];
     const params = [];
     if (name !== undefined) { fields.push('name = ?'); params.push(name); }
     if (category !== undefined) { fields.push('category = ?'); params.push(category); }
+    if (subcategory !== undefined) { fields.push('subcategory = ?'); params.push(subcategory || null); }
+    if (note !== undefined) { fields.push('note = ?'); params.push(note || null); }
     if (amount !== undefined) { fields.push('amount = ?'); params.push(parseFloat(amount)); }
     if (min_amount !== undefined) { fields.push('min_amount = ?'); params.push(min_amount ? parseFloat(min_amount) : null); }
     if (max_amount !== undefined) { fields.push('max_amount = ?'); params.push(max_amount ? parseFloat(max_amount) : null); }
@@ -415,11 +431,14 @@ app.get('/api/summary', (req, res) => {
             recordedThisMonth: recordedRecurringCount,
             totalExpectedAmount: allRecurring.reduce((acc, r) => acc + r.amount, 0)
         };
-        const stipendioTotal = db.prepare("SELECT SUM(amount) as total FROM transactions WHERE direction = 'IN' AND type = 'Stipendio'").get().total || 0;
-        const normalExpensesTotal = db.prepare("SELECT SUM(amount) as total FROM transactions WHERE direction = 'OUT' AND amount < 2000").get().total || 0;
+        // Salary categories and "large expense" threshold are configurable (Options page)
+        const salaryFilter = "direction = 'IN' AND type IN (SELECT name FROM categories WHERE direction = 'IN' AND role = 'salary')";
+        const largeThreshold = parseFloat(db.prepare("SELECT value FROM settings WHERE key = 'large_expense_threshold'").get()?.value) || Infinity;
+        const stipendioTotal = db.prepare(`SELECT SUM(amount) as total FROM transactions WHERE ${salaryFilter}`).get().total || 0;
+        const normalExpensesTotal = db.prepare("SELECT SUM(amount) as total FROM transactions WHERE direction = 'OUT' AND amount < ?").get(largeThreshold).total || 0;
 
         // Calculate months based on first SALARY date, not first transaction
-        const firstSalaryDate = db.prepare("SELECT MIN(date) as d FROM transactions WHERE direction = 'IN' AND type = 'Stipendio'").get()?.d;
+        const firstSalaryDate = db.prepare(`SELECT MIN(date) as d FROM transactions WHERE ${salaryFilter}`).get()?.d;
         const firstExpenseDate = db.prepare("SELECT MIN(date) as d FROM transactions WHERE direction = 'OUT'").get()?.d;
 
         const incomeMonths = firstSalaryDate
@@ -560,12 +579,13 @@ app.get('/api/stats/pivot', (req, res) => {
             strftime('%Y', date) as year,
             strftime('%m', date) as month,
             type as category,
+            COALESCE(subcategory, '') as subcategory,
             COALESCE(description, '') as name,
             SUM(amount) as total
         FROM transactions
         WHERE direction = ?
-        GROUP BY 1, 2, 3, 4
-        ORDER BY 1 DESC, 3 ASC, 4 ASC
+        GROUP BY 1, 2, 3, 4, 5
+        ORDER BY 1 DESC, 3 ASC, 4 ASC, 5 ASC
     `;
 
     try {
@@ -579,112 +599,268 @@ app.get('/api/stats/pivot', (req, res) => {
 
 
 
-// --- CATEGORIES & KEYWORDS API ---
+// --- CATEGORIES, SUBCATEGORIES & RULES API ---
+
+const dirLabel = (d) => d === 'IN' ? 'Entrate' : 'Uscite';
 
 app.get('/api/categories', (req, res) => {
     try {
         const categories = db.prepare('SELECT * FROM categories ORDER BY direction DESC, name ASC').all();
-        const keywords = db.prepare('SELECT * FROM category_keywords').all();
-        const result = categories.map(cat => ({
+        const subs = db.prepare('SELECT * FROM subcategories ORDER BY name ASC').all();
+        const rules = loadRules(db, { onlyEnabled: false });
+        res.json(categories.map(cat => ({
             ...cat,
-            keywords: keywords.filter(k => k.category_id === cat.id)
-        }));
-        res.json(result);
+            subcategories: subs.filter(s => s.category_id === cat.id),
+            rules_count: rules.filter(r => r.category_id === cat.id).length
+        })));
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 app.post('/api/categories', (req, res) => {
     const { name, direction } = req.body;
     try {
-        // Check if category already exists
-        const existing = db.prepare('SELECT id FROM categories WHERE name = ? AND direction = ?').get(name, direction);
-        if (existing) {
-            return res.status(400).json({ error: `La categoria "${name}" esiste già per le ${direction === 'IN' ? 'Entrate' : 'Uscite'}` });
-        }
-
-        const info = db.prepare('INSERT INTO categories (name, direction) VALUES (?, ?)').run(name, direction);
-        refreshCategoryCache();
+        if (!name || !name.trim()) return res.status(400).json({ error: 'Nome obbligatorio' });
+        const existing = db.prepare('SELECT id FROM categories WHERE name = ? AND direction = ?').get(name.trim(), direction);
+        if (existing) return res.status(400).json({ error: `La categoria "${name}" esiste già per le ${dirLabel(direction)}` });
+        const info = db.prepare('INSERT INTO categories (name, direction) VALUES (?, ?)').run(name.trim(), direction);
+        invalidateRules();
         res.json({ id: info.lastInsertRowid });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
 app.put('/api/categories/:id', (req, res) => {
-    const { name } = req.body;
+    const { name, is_default, role } = req.body;
     try {
-        // Find existing category to get old name and direction
-        const cat = db.prepare('SELECT name, direction FROM categories WHERE id = ?').get(req.params.id);
+        const cat = db.prepare('SELECT * FROM categories WHERE id = ?').get(req.params.id);
         if (!cat) return res.status(404).json({ error: 'Category not found' });
-
-        const oldName = cat.name;
         const direction = cat.direction;
 
-        // Check if a category with the new name already exists for this direction
-        const existing = db.prepare('SELECT id FROM categories WHERE name = ? AND direction = ? AND id != ?').get(name, direction, req.params.id);
-        if (existing) {
-            return res.status(400).json({ error: `La categoria "${name}" esiste già per le ${direction === 'IN' ? 'Entrate' : 'Uscite'}` });
-        }
-
-        // Perform updates in a transaction for consistency
-        const updateTx = db.transaction(() => {
-            // 1. Update the category name itself
-            db.prepare('UPDATE categories SET name = ? WHERE id = ?').run(name, req.params.id);
-
-            // 2. Cascade update all transactions using this category name
-            db.prepare('UPDATE transactions SET type = ? WHERE type = ? AND direction = ?').run(name, oldName, direction);
-
-            // 3. Cascade update recurring expenses
-            db.prepare('UPDATE recurring_expenses SET category = ? WHERE category = ?').run(name, oldName);
-
-            // 4. Cascade update estimated expenses
-            db.prepare('UPDATE estimated_expenses SET category = ? WHERE category = ? AND direction = ?').run(name, oldName, direction);
+        const tx = db.transaction(() => {
+            if (name !== undefined && name.trim() && name.trim() !== cat.name) {
+                const newName = name.trim();
+                const existing = db.prepare('SELECT id FROM categories WHERE name = ? AND direction = ? AND id != ?').get(newName, direction, req.params.id);
+                if (existing) throw Object.assign(new Error(`La categoria "${newName}" esiste già per le ${dirLabel(direction)}`), { status: 400 });
+                db.prepare('UPDATE categories SET name = ? WHERE id = ?').run(newName, req.params.id);
+                // Cascade rename (categories are stored by name on movements)
+                db.prepare('UPDATE transactions SET type = ? WHERE type = ? AND direction = ?').run(newName, cat.name, direction);
+                if (direction === 'OUT') db.prepare('UPDATE recurring_expenses SET category = ? WHERE category = ?').run(newName, cat.name);
+                db.prepare('UPDATE estimated_expenses SET category = ? WHERE category = ? AND direction = ?').run(newName, cat.name, direction);
+            }
+            if (is_default) {
+                db.prepare('UPDATE categories SET is_default = 0 WHERE direction = ?').run(direction);
+                db.prepare('UPDATE categories SET is_default = 1 WHERE id = ?').run(req.params.id);
+            }
+            if (role !== undefined) db.prepare('UPDATE categories SET role = ? WHERE id = ?').run(role || null, req.params.id);
         });
-
-        updateTx();
-        refreshCategoryCache();
+        tx();
+        invalidateRules();
         res.json({ success: true });
     } catch (err) {
-        console.error('Error updating category:', err);
-        res.status(500).json({ error: err.message });
+        res.status(err.status || 500).json({ error: err.message });
     }
 });
 
 app.delete('/api/categories/:id', (req, res) => {
     try {
-        const cat = db.prepare('SELECT name, direction FROM categories WHERE id = ?').get(req.params.id);
+        const cat = db.prepare('SELECT * FROM categories WHERE id = ?').get(req.params.id);
         if (!cat) return res.json({ success: true });
-
-        if (cat.name === 'Altro') {
-            return res.status(400).json({ error: 'Impossibile eliminare la categoria predefinita "Altro"' });
+        if (cat.is_default) {
+            return res.status(400).json({ error: `"${cat.name}" è la categoria predefinita delle ${dirLabel(cat.direction)}: scegline un'altra come predefinita prima di eliminarla` });
         }
-
+        const fallback = getDefaultCategory(db, cat.direction);
         const deleteTx = db.transaction(() => {
             db.prepare('DELETE FROM categories WHERE id = ?').run(req.params.id);
-            // Reassign orphans to 'Altro'
-            db.prepare('UPDATE transactions SET type = "Altro" WHERE type = ? AND direction = ?').run(cat.name, cat.direction);
-            db.prepare('UPDATE recurring_expenses SET category = "Altro" WHERE category = ?').run(cat.name);
-            db.prepare('UPDATE estimated_expenses SET category = "Altro" WHERE category = ? AND direction = ?').run(cat.name, cat.direction);
+            // Orphans go to the default category of the same direction
+            db.prepare('UPDATE transactions SET type = ?, subcategory = NULL WHERE type = ? AND direction = ?').run(fallback, cat.name, cat.direction);
+            if (cat.direction === 'OUT') db.prepare('UPDATE recurring_expenses SET category = ?, subcategory = NULL WHERE category = ?').run(fallback, cat.name);
+            db.prepare('UPDATE estimated_expenses SET category = ?, subcategory = NULL WHERE category = ? AND direction = ?').run(fallback, cat.name, cat.direction);
         });
-
         deleteTx();
-        refreshCategoryCache();
+        invalidateRules();
+        res.json({ success: true, movedTo: fallback });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Subcategories (optional, per category)
+app.post('/api/categories/:id/subcategories', (req, res) => {
+    try {
+        const name = (req.body.name || '').trim();
+        if (!name) return res.status(400).json({ error: 'Nome obbligatorio' });
+        const info = db.prepare('INSERT INTO subcategories (category_id, name) VALUES (?, ?)').run(req.params.id, name);
+        invalidateRules();
+        res.json({ id: info.lastInsertRowid });
+    } catch (err) {
+        if (err.message.includes('UNIQUE')) return res.status(400).json({ error: 'Sottocategoria già esistente' });
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.put('/api/subcategories/:id', (req, res) => {
+    try {
+        const name = (req.body.name || '').trim();
+        if (!name) return res.status(400).json({ error: 'Nome obbligatorio' });
+        const sub = db.prepare('SELECT s.*, c.name AS category_name, c.direction FROM subcategories s JOIN categories c ON c.id = s.category_id WHERE s.id = ?').get(req.params.id);
+        if (!sub) return res.status(404).json({ error: 'Not found' });
+        db.transaction(() => {
+            db.prepare('UPDATE subcategories SET name = ? WHERE id = ?').run(name, sub.id);
+            db.prepare('UPDATE transactions SET subcategory = ? WHERE subcategory = ? AND type = ? AND direction = ?').run(name, sub.name, sub.category_name, sub.direction);
+            if (sub.direction === 'OUT') db.prepare('UPDATE recurring_expenses SET subcategory = ? WHERE subcategory = ? AND category = ?').run(name, sub.name, sub.category_name);
+            db.prepare('UPDATE estimated_expenses SET subcategory = ? WHERE subcategory = ? AND category = ? AND direction = ?').run(name, sub.name, sub.category_name, sub.direction);
+        })();
+        invalidateRules();
+        res.json({ success: true });
+    } catch (err) {
+        if (err.message.includes('UNIQUE')) return res.status(400).json({ error: 'Sottocategoria già esistente' });
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.delete('/api/subcategories/:id', (req, res) => {
+    try {
+        const sub = db.prepare('SELECT s.*, c.name AS category_name, c.direction FROM subcategories s JOIN categories c ON c.id = s.category_id WHERE s.id = ?').get(req.params.id);
+        if (!sub) return res.json({ success: true });
+        db.transaction(() => {
+            db.prepare('DELETE FROM subcategories WHERE id = ?').run(sub.id);
+            db.prepare('UPDATE transactions SET subcategory = NULL WHERE subcategory = ? AND type = ? AND direction = ?').run(sub.name, sub.category_name, sub.direction);
+            if (sub.direction === 'OUT') db.prepare('UPDATE recurring_expenses SET subcategory = NULL WHERE subcategory = ? AND category = ?').run(sub.name, sub.category_name);
+            db.prepare('UPDATE estimated_expenses SET subcategory = NULL WHERE subcategory = ? AND category = ? AND direction = ?').run(sub.name, sub.category_name, sub.direction);
+        })();
+        invalidateRules();
         res.json({ success: true });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.post('/api/categories/:id/keywords', (req, res) => {
-    const { keyword } = req.body;
+// Rules
+const RULE_FIELDS = ['pattern', 'match_type', 'direction', 'amount_min', 'amount_max', 'category_id', 'subcategory_id', 'name', 'note', 'priority', 'enabled'];
+const normalizeRule = (body) => {
+    const r = {};
+    for (const f of RULE_FIELDS) {
+        if (body[f] === undefined) continue;
+        let v = body[f];
+        if (v === '') v = null;
+        if (['amount_min', 'amount_max'].includes(f) && v !== null) v = parseFloat(v);
+        if (['category_id', 'subcategory_id', 'priority'].includes(f) && v !== null) v = parseInt(v);
+        if (f === 'enabled') v = v ? 1 : 0;
+        r[f] = v;
+    }
+    return r;
+};
+const validateRule = (r, partial = false) => {
+    if (!partial || r.pattern !== undefined) {
+        if (!r.pattern || !r.pattern.toString().trim()) return 'Il testo da cercare è obbligatorio';
+    }
+    if (r.match_type === 'regex' && r.pattern && !isValidRegex(r.pattern)) return 'Espressione regolare non valida';
+    if (!partial && !r.category_id && !r.name && !r.note) return 'La regola deve assegnare almeno categoria, nome o nota';
+    return null;
+};
+
+app.get('/api/rules', (req, res) => {
+    try { res.json(loadRules(db, { onlyEnabled: false })); }
+    catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.post('/api/rules', (req, res) => {
     try {
-        const info = db.prepare('INSERT INTO category_keywords (category_id, keyword) VALUES (?, ?)').run(req.params.id, keyword.toUpperCase());
-        refreshCategoryCache();
+        const r = normalizeRule(req.body);
+        const error = validateRule(r);
+        if (error) return res.status(400).json({ error });
+        if (r.priority === undefined || r.priority === null) r.priority = 100;
+        const keys = Object.keys(r);
+        const info = db.prepare(`INSERT INTO rules (${keys.join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`).run(...keys.map(k => r[k]));
+        invalidateRules();
         res.json({ id: info.lastInsertRowid });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.delete('/api/category-keywords/:id', (req, res) => {
+app.put('/api/rules/:id', (req, res) => {
     try {
-        db.prepare('DELETE FROM category_keywords WHERE id = ?').run(req.params.id);
-        refreshCategoryCache();
+        const r = normalizeRule(req.body);
+        const error = validateRule(r, true);
+        if (error) return res.status(400).json({ error });
+        const keys = Object.keys(r);
+        if (keys.length) db.prepare(`UPDATE rules SET ${keys.map(k => `${k} = ?`).join(', ')} WHERE id = ?`).run(...keys.map(k => r[k]), req.params.id);
+        invalidateRules();
         res.json({ success: true });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+app.delete('/api/rules/:id', (req, res) => {
+    try {
+        db.prepare('DELETE FROM rules WHERE id = ?').run(req.params.id);
+        db.prepare('UPDATE transactions SET rule_id = NULL WHERE rule_id = ?').run(req.params.id);
+        invalidateRules();
+        res.json({ success: true });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Try a description against the rules (live test in the Options page)
+app.post('/api/rules/test', (req, res) => {
+    try {
+        const { text, direction, amount } = req.body;
+        const result = classifyTx(text || '', direction || 'OUT', parseFloat(amount) || 0);
+        const rule = result.rule_id ? getRules().find(r => r.id === result.rule_id) : null;
+        res.json({ ...result, rule });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+// Count movements matched by a (possibly unsaved) rule
+app.post('/api/rules/preview-match', (req, res) => {
+    try {
+        const r = normalizeRule(req.body);
+        if (!r.pattern) return res.json({ count: 0, sample: [] });
+        if (r.category_id) {
+            const c = db.prepare('SELECT direction FROM categories WHERE id = ?').get(r.category_id);
+            r.category_direction = c?.direction;
+        }
+        const rows = db.prepare('SELECT id, date, amount, direction, type, description, raw_description FROM transactions').all();
+        const matched = rows.filter(t => ruleMatches(r, { text: t.raw_description || t.description, direction: t.direction, amount: t.amount }));
+        res.json({ count: matched.length, sample: matched.slice(0, 10) });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
+/**
+ * Re-apply rules to existing movements.
+ * body: { scope: 'all' | 'unmatched' | 'period', dateFrom, dateTo, overwriteManual, dryRun, fields: ['category','subcategory','name','note'] }
+ */
+app.post('/api/rules/apply', (req, res) => {
+    try {
+        const { scope = 'all', dateFrom, dateTo, overwriteManual = false, dryRun = true } = req.body;
+        const fields = Array.isArray(req.body.fields) && req.body.fields.length ? req.body.fields : ['category', 'subcategory', 'name', 'note'];
+        let q = 'SELECT * FROM transactions WHERE 1=1';
+        const params = [];
+        if (!overwriteManual) q += ' AND COALESCE(manual, 0) = 0';
+        if (scope === 'unmatched') q += ' AND rule_id IS NULL';
+        if (scope === 'period') {
+            if (dateFrom) { q += ' AND date >= ?'; params.push(dateFrom); }
+            if (dateTo) { q += ' AND date <= ?'; params.push(dateTo); }
+        }
+        const rows = db.prepare(q).all(...params);
+        const rules = getRules();
+        const changes = [];
+        for (const t of rows) {
+            const text = t.raw_description || t.description;
+            const c = classify(db, rules, { text, direction: t.direction, amount: t.amount });
+            if (!c.rule_id) continue; // only movements matched by a rule are touched
+            const rule = rules.find(r => r.id === c.rule_id);
+            // Only what the rule explicitly defines is overwritten; the rest stays as it is
+            const next = {
+                type: fields.includes('category') && rule.category_name ? rule.category_name : t.type,
+                subcategory: fields.includes('subcategory') && rule.category_name ? (rule.subcategory_name || null) : t.subcategory,
+                description: fields.includes('name') && rule.name ? rule.name : t.description,
+                note: fields.includes('note') && rule.note ? rule.note : t.note
+            };
+            const changed = next.type !== t.type || (next.subcategory || null) !== (t.subcategory || null) || next.description !== t.description || (next.note || null) !== (t.note || null);
+            if (changed || t.rule_id !== c.rule_id) {
+                changes.push({ id: t.id, date: t.date, amount: t.amount, direction: t.direction, raw_description: t.raw_description, before: { type: t.type, subcategory: t.subcategory, description: t.description, note: t.note }, after: next, rule_id: c.rule_id, changed });
+            }
+        }
+        if (!dryRun) {
+            const upd = db.prepare('UPDATE transactions SET type = ?, subcategory = ?, description = ?, note = ?, rule_id = ?, manual = 0 WHERE id = ?');
+            db.transaction(() => {
+                for (const ch of changes) upd.run(ch.after.type, ch.after.subcategory || null, ch.after.description, ch.after.note || null, ch.rule_id, ch.id);
+            })();
+        }
+        res.json({ examined: rows.length, changed: changes.filter(c => c.changed).length, changes: changes.filter(c => c.changed).slice(0, 200), applied: !dryRun });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
@@ -857,7 +1033,8 @@ app.post('/api/import', upload.single('file'), (req, res) => {
         const isBPer = detectBPer(sheet);
 
         const preImportCount = db.prepare('SELECT COUNT(*) as count FROM transactions').get().count;
-        const insertStmt = db.prepare(`INSERT INTO transactions (date, amount, direction, type, description, raw_description, recurring, value_date, accounting_date) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`);
+        const insertStmt = db.prepare(`INSERT INTO transactions (date, amount, direction, type, subcategory, description, note, raw_description, recurring, value_date, accounting_date, rule_id, manual) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0)`);
+        invalidateRules();
         const checkDuplicateStmt = db.prepare(`
             SELECT id FROM transactions 
             WHERE date = ? AND amount = ? AND direction = ? AND (description = ? OR raw_description = ?)
@@ -879,10 +1056,10 @@ app.post('/api/import', upload.single('file'), (req, res) => {
                     else if (dareVal !== 0) { amount = Math.abs(dareVal); direction = 'OUT'; }
                     else continue;
 
-                    const cleaned = cleanDescription(descRaw, direction);
+                    const cleaned = classifyTx(descRaw, direction, amount);
 
                     // Duplicate check
-                    const existing = checkDuplicateStmt.get(dateStr, amount, direction, cleaned.d, descRaw);
+                    const existing = checkDuplicateStmt.get(dateStr, amount, direction, cleaned.name, descRaw);
                     if (existing) {
                         duplicateCount++;
                         continue;
@@ -892,7 +1069,7 @@ app.post('/api/import', upload.single('file'), (req, res) => {
                     if (dateStr > maxDate) maxDate = dateStr;
 
                     fileDelta += (direction === 'IN' ? amount : -amount);
-                    insertStmt.run(dateStr, amount, direction, cleaned.t, cleaned.d, descRaw, valueDate, accountingDate);
+                    insertStmt.run(dateStr, amount, direction, cleaned.category, cleaned.subcategory, cleaned.name, cleaned.note, descRaw, valueDate, accountingDate, cleaned.rule_id);
                     importedCount++;
                 }
             });
@@ -922,10 +1099,12 @@ app.post('/api/import', upload.single('file'), (req, res) => {
                     const causale = row['Causale'] || '';
                     const excelDesc = row['Descrizione'] || '';
                     const raw_description = [causale, excelDesc].filter(Boolean).join(' - ');
-                    const cleaned = cleanDescription(excelDesc || causale, direction);
+                    // Rules match against the full text (causale + descrizione); the default name stays the short description
+                    const cleaned = classifyTx(raw_description, direction, amount);
+                    if (!cleaned.rule_id || cleaned.name === defaultName(raw_description)) cleaned.name = defaultName(excelDesc || causale);
 
                     // Duplicate check
-                    const existing = checkDuplicateStmt.get(dateStr, amount, direction, cleaned.d, raw_description);
+                    const existing = checkDuplicateStmt.get(dateStr, amount, direction, cleaned.name, raw_description);
                     if (existing) {
                         duplicateCount++;
                         continue;
@@ -936,7 +1115,7 @@ app.post('/api/import', upload.single('file'), (req, res) => {
 
                     if (amount > 0) {
                         fileDelta += (direction === 'IN' ? amount : -amount);
-                        insertStmt.run(dateStr, amount, direction, cleaned.t, cleaned.d, raw_description, valueDate, accountingDate);
+                        insertStmt.run(dateStr, amount, direction, cleaned.category, cleaned.subcategory, cleaned.name, cleaned.note, raw_description, valueDate, accountingDate, cleaned.rule_id);
                         importedCount++;
                     }
                 }
@@ -963,8 +1142,9 @@ app.post('/api/import', upload.single('file'), (req, res) => {
         if (preImportCount === 0 && target !== null && Math.abs(difference) > 0.01) {
             const gap = target - projectedBalance;
             const fixDate = new Date(new Date(minDate).getTime() - 86400000).toISOString().split('T')[0];
-            db.prepare(`INSERT INTO transactions (date, amount, direction, type, description, raw_description, recurring) VALUES (?, ?, ?, ?, ?, ?, 0)`)
-                .run(fixDate, Math.abs(gap), gap > 0 ? 'IN' : 'OUT', 'Altro', 'Saldo Iniziale', 'Auto-correzione');
+            const fixDir = gap > 0 ? 'IN' : 'OUT';
+            db.prepare(`INSERT INTO transactions (date, amount, direction, type, description, raw_description, recurring, manual) VALUES (?, ?, ?, ?, ?, ?, 0, 1)`)
+                .run(fixDate, Math.abs(gap), fixDir, getDefaultCategory(db, fixDir), 'Saldo Iniziale', 'Auto-correzione');
             autoCorrected = true;
         }
 

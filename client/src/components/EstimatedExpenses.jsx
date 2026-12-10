@@ -8,7 +8,8 @@ export default function EstimatedExpenses() {
         date: new Date().toISOString().split('T')[0],
         amount: '',
         direction: 'OUT',
-        category: 'Altro',
+        category: '',
+        subcategory: '',
         description: ''
     });
     const [loading, setLoading] = useState(false);
@@ -74,20 +75,32 @@ export default function EstimatedExpenses() {
                     </div>
                     <div>
                         <label>Tipo</label>
-                        <select value={formData.direction} onChange={e => setFormData({ ...formData, direction: e.target.value })}>
+                        <select value={formData.direction} onChange={e => setFormData({ ...formData, direction: e.target.value, category: '', subcategory: '' })}>
                             <option value="OUT">Uscita Stimata</option>
                             <option value="IN">Entrata Stimata</option>
                         </select>
                     </div>
                     <div>
                         <label>Categoria</label>
-                        <select value={formData.category} onChange={e => setFormData({ ...formData, category: e.target.value })}>
-                            <option value="Altro">Altro</option>
+                        <select value={formData.category} onChange={e => setFormData({ ...formData, category: e.target.value, subcategory: '' })}>
+                            <option value="">(predefinita)</option>
                             {categories
                                 .filter(c => c.direction === formData.direction)
                                 .map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
                         </select>
                     </div>
+                    {(() => {
+                        const subs = categories.find(c => c.direction === formData.direction && c.name === formData.category)?.subcategories || [];
+                        return subs.length > 0 && (
+                            <div>
+                                <label>Sottocategoria</label>
+                                <select value={formData.subcategory} onChange={e => setFormData({ ...formData, subcategory: e.target.value })}>
+                                    <option value="">(nessuna)</option>
+                                    {subs.map(sc => <option key={sc.id} value={sc.name}>{sc.name}</option>)}
+                                </select>
+                            </div>
+                        );
+                    })()}
                     <div style={{ gridColumn: '1 / -1' }}>
                         <label>Descrizione/Note</label>
                         <input type="text" value={formData.description} onChange={e => setFormData({ ...formData, description: e.target.value })} placeholder="Es: Bonus produzione atteso, Spesa dentista prevista..." />
