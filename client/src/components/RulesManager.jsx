@@ -20,7 +20,19 @@ export const emptyRule = () => ({
     category_id: '', subcategory_id: '', name: '', note: '', priority: 100, enabled: 1
 });
 
-export function RuleForm({ initial, categories, rules, onSave, onCancel, parentOptions }) {
+// Create a subcategory from a form; returns { id, name } or null
+export const promptNewSubcategory = async (category) => {
+    if (!category) { alert('Scegli prima una categoria'); return null; }
+    const name = (window.prompt(`Nuova sottocategoria di "${category.name}":`) || '').trim();
+    if (!name) return null;
+    const existing = (category.subcategories || []).find(s => s.name.toLowerCase() === name.toLowerCase());
+    if (existing) return existing;
+    try { const res = await api(`/api/categories/${category.id}/subcategories`, 'POST', { name }); return { id: res.id, name }; }
+    catch (err) { alert(err.message); return null; }
+};
+
+export function RuleForm({ initial, categories, rules, onSave, onCancel, parentOptions, onCategoriesChanged }) {
+    const [extraSubs, setExtraSubs] = useState([]); // created here, until categories are reloaded
     const [r, setR] = useState({ ...emptyRule(), ...initial });
     const [preview, setPreview] = useState(null);
     const parent = r.parent_id ? rules.find(x => x.id === Number(r.parent_id)) : null;
@@ -29,7 +41,8 @@ export function RuleForm({ initial, categories, rules, onSave, onCancel, parentO
     const cats = categories.filter(c => !dir || c.direction === dir);
     // Subcategory list: of the chosen category, or (sub-rule without category) of the main rule's category
     const subCatId = Number(r.category_id) || (parent ? parent.category_id : null);
-    const subs = categories.find(c => c.id === subCatId)?.subcategories || [];
+    const subCat = categories.find(c => c.id === subCatId) || null;
+    const subs = [...(subCat?.subcategories || []), ...extraSubs.filter(x => x.category_id === subCatId && !(subCat?.subcategories || []).some(s => s.id === x.id))];
     const hasChildren = r.id && rules.some(x => x.parent_id === r.id);
     // Possible main rules: those offered (matching the draft) or, when editing, any main rule of the same direction
     const mains = (parentOptions && parentOptions.length ? parentOptions : rules.filter(x => !x.parent_id && x.id !== r.id && (!r.direction || (x.direction || x.category_direction) === r.direction)));
@@ -99,9 +112,18 @@ export function RuleForm({ initial, categories, rules, onSave, onCancel, parentO
                 </div>
                 <div>
                     <label className="field-label">Sottocategoria</label>
-                    <select value={r.subcategory_id ?? ''} onChange={e => set('subcategory_id', e.target.value)} disabled={!subs.length}>
-                        <option value="">{parent && !r.category_id ? '(come principale)' : '(nessuna)'}</option>
+                    <select value={r.subcategory_id ?? ''} disabled={!subCat} title={subCat ? '' : 'Scegli prima una categoria'}
+                        onChange={async e => {
+                            if (e.target.value !== '__new__') return set('subcategory_id', e.target.value);
+                            const created = await promptNewSubcategory(subCat);
+                            if (!created) return;
+                            setExtraSubs(x => [...x, { ...created, category_id: subCat.id }]);
+                            set('subcategory_id', created.id);
+                            onCategoriesChanged && onCategoriesChanged();
+                        }}>
+                        <option value="">{!subCat ? '(scegli prima una categoria)' : parent && !r.category_id ? '(come principale)' : '(nessuna)'}</option>
                         {subs.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                        {subCat && <option value="__new__">+ Nuova…</option>}
                     </select>
                 </div>
                 <div>
@@ -221,7 +243,7 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
 
     const ruleRow = (r, isChild) => editing === r.id ? (
         <tr key={r.id}><td colSpan={8}>
-            <RuleForm initial={{ ...r, direction: r.direction || r.category_direction }} categories={categories} rules={rules} onSave={save} onCancel={() => setEditing(null)} />
+            <RuleForm initial={{ ...r, direction: r.direction || r.category_direction }} categories={categories} rules={rules} onSave={save} onCancel={() => setEditing(null)} onCategoriesChanged={onChange} />
         </td></tr>
     ) : (
         <tr key={r.id} style={{ opacity: r.enabled ? 1 : 0.55, background: isChild ? 'rgba(129,140,248,0.04)' : undefined }}>
@@ -283,7 +305,7 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                     es. "ILLUMIA → Utenze" con sottoregole "COMMISSIONI → Tasse" e "GAS → sottocategoria Gas".
                 </p>
 
-                {editing === 'new' && newInitial && <RuleForm key={JSON.stringify(newInitial)} initial={newInitial} categories={categories} rules={rules} parentOptions={parentOptions} onSave={save} onCancel={() => { setEditing(null); setNewInitial(null); setParentOptions([]); }} />}
+                {editing === 'new' && newInitial && <RuleForm key={JSON.stringify(newInitial)} initial={newInitial} categories={categories} rules={rules} parentOptions={parentOptions} onCategoriesChanged={onChange} onSave={save} onCancel={() => { setEditing(null); setNewInitial(null); setParentOptions([]); }} />}
 
                 <input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Cerca regole…" style={{ margin: '1rem 0' }} />
 

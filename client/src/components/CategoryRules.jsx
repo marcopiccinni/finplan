@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Plus, Trash2, Edit2, Save, X, Star, Briefcase, AlertTriangle, Search, SlidersHorizontal, CornerDownRight, Eye } from 'lucide-react';
-import { api, MATCH_LABELS, emptyRule, RuleForm } from './RulesManager';
+import { api, MATCH_LABELS, emptyRule, RuleForm, promptNewSubcategory } from './RulesManager';
 import RuleMovements from './RuleMovements';
 
 // One screen per category: header, subcategories and the rules that lead to it.
@@ -185,7 +185,7 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
 
     const ruleRow = (r, parent = null) => editing === r.id ? (
         <div key={r.id} style={{ margin: '0.5rem 0' }}>
-            <RuleForm initial={{ ...r, direction: ruleDir(r) }} categories={categories} rules={rules} onSave={saveRule} onCancel={() => setEditing(null)} />
+            <RuleForm initial={{ ...r, direction: ruleDir(r) }} categories={categories} rules={rules} onSave={saveRule} onCancel={() => setEditing(null)} onCategoriesChanged={onChange} />
         </div>
     ) : (
         <div key={r.id} style={{
@@ -355,7 +355,7 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
 
                         {editing === 'new' && newInitial && (
                             <div style={{ margin: '0.75rem 0' }}>
-                                <RuleForm key={JSON.stringify(newInitial)} initial={newInitial} categories={categories} rules={rules} parentOptions={parentOptions}
+                                <RuleForm key={JSON.stringify(newInitial)} initial={newInitial} categories={categories} rules={rules} parentOptions={parentOptions} onCategoriesChanged={onChange}
                                     onSave={saveRule} onCancel={() => { setEditing(null); setNewInitial(null); setParentOptions([]); }} />
                             </div>
                         )}
@@ -379,10 +379,17 @@ export default function CategoryRules({ categories, rules, onChange, draft, clea
                             <input value={quick.pattern} onChange={e => setQuick({ ...quick, pattern: e.target.value })} onKeyDown={e => e.key === 'Enter' && addQuick()} placeholder="testo (es. ENI)" className="input-sm" style={{ width: '150px' }} />
                             <span className="muted">→ nome</span>
                             <input value={quick.name} onChange={e => setQuick({ ...quick, name: e.target.value })} onKeyDown={e => e.key === 'Enter' && addQuick()} placeholder="(descrizione)" className="input-sm" style={{ width: '150px' }} />
-                            {cat && cat.subcategories.length > 0 && (
-                                <select value={quick.subcategory_id} onChange={e => setQuick({ ...quick, subcategory_id: e.target.value })} className="input-sm" style={{ width: 'auto' }}>
+                            {cat && (
+                                <select value={quick.subcategory_id} className="input-sm" style={{ width: 'auto' }} onChange={async e => {
+                                    if (e.target.value !== '__new__') return setQuick({ ...quick, subcategory_id: e.target.value });
+                                    const created = await promptNewSubcategory(cat);
+                                    if (!created) return;
+                                    await onChange();
+                                    setQuick(q => ({ ...q, subcategory_id: String(created.id) }));
+                                }}>
                                     <option value="">sottocat. —</option>
                                     {cat.subcategories.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                                    <option value="__new__">+ Nuova…</option>
                                 </select>
                             )}
                             <input value={quick.note} onChange={e => setQuick({ ...quick, note: e.target.value })} onKeyDown={e => e.key === 'Enter' && addQuick()} placeholder="nota" className="input-sm" style={{ width: '110px' }} />
