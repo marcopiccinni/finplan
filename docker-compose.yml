@@ -1,0 +1,13 @@
+services:
+  finplan:
+    build: .
+    ports:
+      - "${HOST_PORT:-3000}:${PORT:-3000}"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - DATA_DIR=/app/data
+    volumes:
+      - ./data:/app/data
+    restart: always

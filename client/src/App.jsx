@@ -1,0 +1,132 @@
+import React, { useState } from 'react';
+import { LayoutDashboard, TrendingUp, TrendingDown, PiggyBank, Calculator as CalculatorIcon, FileSpreadsheet, Download, Settings as SettingsIcon, RefreshCcw, BarChart3, Menu, X } from 'lucide-react';
+import Overview from './components/Overview';
+import Transactions from './components/Transactions';
+import Savings from './components/Savings';
+import Options from './components/Options';
+import Calculator from './components/Calculator';
+import ImportTools from './components/ImportTools';
+import ExportTools from './components/ExportTools';
+import EstimatedExpenses from './components/EstimatedExpenses';
+import RecurringExpenses from './components/RecurringExpenses';
+import StatsPivot from './components/StatsPivot';
+
+function App() {
+    const [activeTab, setActiveTab] = useState('overview');
+    const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+    const [filters, setFilters] = useState({
+        month: '',
+        category: 'Tutte',
+        search: '',
+        dateFrom: '',
+        dateTo: '',
+        name: '',
+        description: '',
+        amountMin: '',
+        amountMax: ''
+    });
+
+    const navigateToTransactions = (direction, newFilters) => {
+        setFilters(prev => ({
+            ...prev,
+            month: '',
+            category: 'Tutte',
+            search: '',
+            dateFrom: '',
+            dateTo: '',
+            name: '',
+            description: '',
+            amountMin: '',
+            amountMax: '',
+            ...newFilters
+        }));
+        setActiveTab(direction === 'IN' ? 'entrate' : 'uscite');
+        setIsSidebarOpen(false); // Close sidebar on mobile after navigation
+    };
+
+    const menuItems = [
+        { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+        { id: 'stats', label: 'Statistiche', icon: BarChart3 },
+        { id: 'entrate', label: 'Entrate', icon: TrendingUp },
+        { id: 'uscite', label: 'Uscite', icon: TrendingDown },
+        { id: 'import', label: 'Importa', icon: FileSpreadsheet },
+        { id: 'export', label: 'Esporta', icon: Download },
+        { id: 'calcolatore', label: 'Calcolatore', icon: CalculatorIcon },
+        { id: 'salvadanaio', label: 'Salvadanaio', icon: PiggyBank },
+        { id: 'ricorrenti', label: 'Spese Ricorrenti', icon: RefreshCcw },
+        { id: 'stime', label: 'Stime (Future)', icon: TrendingUp },
+        { id: 'options', label: 'Opzioni', icon: SettingsIcon },
+    ];
+
+    const toggleSidebar = () => setIsSidebarOpen(!isSidebarOpen);
+
+    return (
+        <div className={`layout ${isSidebarOpen ? 'sidebar-open' : ''}`}>
+            {/* Mobile Header */}
+            <div className="mobile-header">
+                <button className="menu-toggle" onClick={toggleSidebar}>
+                    <Menu size={24} />
+                </button>
+                <h1 className="mobile-logo">FinStats</h1>
+            </div>
+
+            {/* Sidebar Overlay */}
+            {isSidebarOpen && <div className="sidebar-overlay" onClick={toggleSidebar} />}
+
+            <div className={`sidebar ${isSidebarOpen ? 'open' : ''}`}>
+                <div className="sidebar-header">
+                    <h1 className="sidebar-logo">FinStats</h1>
+                    <button className="sidebar-close" onClick={toggleSidebar}>
+                        <X size={24} />
+                    </button>
+                </div>
+                {menuItems.map(item => (
+                    <div
+                        key={item.id}
+                        className={`nav-item ${activeTab === item.id ? 'active' : ''}`}
+                        onClick={() => {
+                            setActiveTab(item.id);
+                            setIsSidebarOpen(false);
+                        }}
+                    >
+                        <item.icon size={20} />
+                        <span>{item.label}</span>
+                    </div>
+                ))}
+            </div>
+
+            <div className="main-content">
+                <div className="bg-blob" />
+                <div className="bg-blob-2" />
+
+                {activeTab === 'overview' && <Overview onNavigate={navigateToTransactions} />}
+                {activeTab === 'stats' && <StatsPivot onNavigate={navigateToTransactions} />}
+                {activeTab === 'entrate' && (
+                    <Transactions
+                        direction="IN"
+                        title="Gestione Entrate"
+                        globalFilters={filters}
+                        setGlobalFilters={setFilters}
+                    />
+                )}
+                {activeTab === 'uscite' && (
+                    <Transactions
+                        direction="OUT"
+                        title="Gestione Uscite"
+                        globalFilters={filters}
+                        setGlobalFilters={setFilters}
+                    />
+                )}
+                {activeTab === 'import' && <ImportTools />}
+                {activeTab === 'export' && <ExportTools />}
+                {activeTab === 'calcolatore' && <Calculator />}
+                {activeTab === 'salvadanaio' && <Savings />}
+                {activeTab === 'ricorrenti' && <RecurringExpenses />}
+                {activeTab === 'stime' && <EstimatedExpenses />}
+                {activeTab === 'options' && <Options setGlobalFilters={setFilters} />}
+            </div>
+        </div>
+    );
+}
+
+export default App;

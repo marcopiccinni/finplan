@@ -1,0 +1,24 @@
+# Dipendenze e build
+node_modules/
+dist/
+server/public/
+
+# Dati personali: MAI su git
+data/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+!examples/finance.example.db
+*.xls
+*.xlsx
+!examples/*.xlsx
+.env
+
+# File locali / tool
+Dockerfile.old
+server/analyze_excel.*
+.claude/
+CLAUDE.md
+*.log
+.DS_Store
