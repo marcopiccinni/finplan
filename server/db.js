@@ -345,9 +345,18 @@ const migrations = {
       INSERT INTO people (name, is_me) SELECT 'Io', 1 WHERE NOT EXISTS (SELECT 1 FROM people WHERE is_me = 1);
       INSERT OR IGNORE INTO settings (key, value) VALUES ('split_payment_methods', 'Contanti,Bonifico,PayPal,Satispay,Altro');
     `);
+  },
+  12: (db) => {
+    console.log('Applying Migration 12: Recurring expenses frequency (monthly / yearly)');
+    const addCol = (table, def) => {
+      try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${def}`); }
+      catch (e) { if (!e.message.includes('duplicate column')) throw e; }
+    };
+    addCol('recurring_expenses', "frequency TEXT NOT NULL DEFAULT 'monthly' CHECK(frequency IN ('monthly','yearly'))");
+    addCol('recurring_expenses', 'month_of_year INTEGER');
   }
 };
-const TARGET_VERSION = 11; // Increment this number when making schema changes
+const TARGET_VERSION = 12; // Increment this number when making schema changes
 
 console.log(`Database version: ${currentVersion}. Target version: ${TARGET_VERSION}`);
 

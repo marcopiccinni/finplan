@@ -257,8 +257,18 @@ export default function Transactions({ direction, title, globalFilters, setGloba
         });
     };
 
-    const handleSaveAsRecurring = (item) => {
-        fetch('/api/recurring', {
+    const handleSaveAsRecurring = async (item) => {
+        // Look at past movements with the same name to guess monthly vs yearly
+        let detected = {};
+        try { detected = await fetch(`/api/recurring/detect?name=${encodeURIComponent(item.description || '')}`).then(r => r.json()); } catch { }
+        const frequency = detected.found ? detected.frequency : 'monthly';
+        const month = parseInt(item.date.split('-')[1]);
+        const msg = frequency === 'yearly'
+            ? `Salvare "${item.description}" come spesa ANNUALE (mese di fatturazione: ${month})? Annulla per salvarla come mensile.`
+            : `Salvare "${item.description}" come spesa MENSILE? Annulla per salvarla come annuale.`;
+        const keep = confirm(msg);
+        const finalFrequency = keep ? frequency : (frequency === 'yearly' ? 'monthly' : 'yearly');
+        await fetch('/api/recurring', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -268,12 +278,12 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                 note: item.note || null,
                 amount: item.amount,
                 day_of_month: item.date.split('-')[2] || 1,
-                description: item.raw_description || ''
+                description: item.raw_description || '',
+                frequency: finalFrequency,
+                month_of_year: month
             })
-        }).then(() => {
-            console.log('Spesa salvata come ricorrente');
-            fetchItems();
         });
+        fetchItems();
     };
 
     const toggleSelect = (id) => {

@@ -284,16 +284,69 @@ app.delete('/api/savings/:id', (req, res) => {
     res.json({ success: true });
 });
 
-// 1.7 Recurring Expenses
+// 1.7 Recurring Expenses (monthly or yearly)
+const normFrequency = (f) => f === 'yearly' ? 'yearly' : 'monthly';
+const normMonthOfYear = (frequency, m) => {
+    if (frequency !== 'yearly') return null;
+    const n = parseInt(m);
+    return n >= 1 && n <= 12 ? n : 1;
+};
+// Is a recurring template expected in month 'YYYY-MM'?
+const isRecurringDue = (r, monthStr) => r.frequency !== 'yearly' || parseInt(monthStr.slice(5, 7)) === Number(r.month_of_year || 1);
+// Average monthly weight of a template (yearly ones spread over 12 months)
+const monthlyEquivalent = (r) => r.frequency === 'yearly' ? r.amount / 12 : r.amount;
+
+/**
+ * Guess frequency, billing month, day and amount of a recurring expense from past movements.
+ * GET /api/recurring/detect?name=...   (matches the movement name exactly or the bank description)
+ */
+app.get('/api/recurring/detect', (req, res) => {
+    try {
+        const name = (req.query.name || '').trim();
+        if (!name) return res.json({ found: 0 });
+        const rows = db.prepare(`
+            SELECT date, amount FROM transactions
+            WHERE direction = 'OUT' AND (description = ? COLLATE NOCASE OR raw_description LIKE ?)
+            ORDER BY date DESC LIMIT 60
+        `).all(name, `%${name}%`);
+        if (!rows.length) return res.json({ found: 0 });
+
+        const last = rows[0];
+        const lastDate = new Date(last.date);
+        const yearAgo = new Date(lastDate); yearAgo.setFullYear(yearAgo.getFullYear() - 1);
+        const recent = rows.filter(r => new Date(r.date) > yearAgo);
+        const monthsSeen = [...new Set(recent.map(r => r.date.slice(0, 7)))];
+        const allMonths = [...new Set(rows.map(r => r.date.slice(0, 7)))];
+        // Present in at least 3 different months of the last year → monthly, otherwise yearly
+        const frequency = monthsSeen.length >= 3 ? 'monthly' : 'yearly';
+        const sample = frequency === 'monthly' ? recent : rows.filter(r => r.date.slice(5, 7) === last.date.slice(5, 7));
+        const amounts = sample.map(r => r.amount);
+        const days = sample.map(r => parseInt(r.date.slice(8, 10)));
+        const median = (arr) => { const a = [...arr].sort((x, y) => x - y); return a[Math.floor(a.length / 2)]; };
+        res.json({
+            found: rows.length,
+            frequency,
+            month_of_year: parseInt(last.date.slice(5, 7)),
+            day_of_month: median(days),
+            amount: Math.round(amounts.reduce((t, a) => t + a, 0) / amounts.length * 100) / 100,
+            min_amount: Math.min(...amounts),
+            max_amount: Math.max(...amounts),
+            last_date: last.date,
+            months: allMonths.slice(0, 24)
+        });
+    } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 app.get('/api/recurring', (req, res) => {
-    res.json(db.prepare('SELECT * FROM recurring_expenses').all());
+    res.json(db.prepare('SELECT * FROM recurring_expenses ORDER BY frequency ASC, COALESCE(month_of_year, 0), day_of_month, name').all());
 });
 
 app.post('/api/recurring', (req, res) => {
     const { name, category, subcategory, note, amount, min_amount, max_amount, day_of_month, description } = req.body;
+    const frequency = normFrequency(req.body.frequency);
     const stmt = db.prepare(`
-        INSERT INTO recurring_expenses (name, category, subcategory, note, amount, min_amount, max_amount, day_of_month, description)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO recurring_expenses (name, category, subcategory, note, amount, min_amount, max_amount, day_of_month, description, frequency, month_of_year)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const info = stmt.run(
         name,
@@ -304,7 +357,9 @@ app.post('/api/recurring', (req, res) => {
         min_amount ? parseFloat(min_amount) : null,
         max_amount ? parseFloat(max_amount) : null,
         parseInt(day_of_month) || 1,
-        description || ''
+        description || '',
+        frequency,
+        normMonthOfYear(frequency, req.body.month_of_year)
     );
     res.json({ id: info.lastInsertRowid });
 });
@@ -322,6 +377,14 @@ app.put('/api/recurring/:id', (req, res) => {
     if (max_amount !== undefined) { fields.push('max_amount = ?'); params.push(max_amount ? parseFloat(max_amount) : null); }
     if (day_of_month !== undefined) { fields.push('day_of_month = ?'); params.push(parseInt(day_of_month)); }
     if (description !== undefined) { fields.push('description = ?'); params.push(description); }
+    if (req.body.frequency !== undefined) {
+        const frequency = normFrequency(req.body.frequency);
+        fields.push('frequency = ?', 'month_of_year = ?');
+        params.push(frequency, normMonthOfYear(frequency, req.body.month_of_year));
+    } else if (req.body.month_of_year !== undefined) {
+        fields.push('month_of_year = ?');
+        params.push(parseInt(req.body.month_of_year) || null);
+    }
 
     if (fields.length > 0) {
         params.push(req.params.id);
@@ -423,17 +486,20 @@ app.get('/api/summary', (req, res) => {
 
         // 5.5 Recurring Expenses Summary for selected month
         const allRecurring = db.prepare("SELECT * FROM recurring_expenses").all();
+        const dueThisMonth = allRecurring.filter(r => isRecurringDue(r, filterMonth));
         const recordedRecurringCount = db.prepare(`
         SELECT COUNT(DISTINCT description) as count 
         FROM transactions 
         WHERE direction = 'OUT' AND strftime('%Y-%m', date) = ? 
-        AND description IN (${allRecurring.map(() => '?').join(',') || "''"})
-    `).get(filterMonth, ...allRecurring.map(r => r.name)).count || 0;
+        AND description IN (${dueThisMonth.map(() => '?').join(',') || "''"})
+    `).get(filterMonth, ...dueThisMonth.map(r => r.name)).count || 0;
 
         const recurringStats = {
-            totalTemplates: allRecurring.length,
+            totalTemplates: dueThisMonth.length,
             recordedThisMonth: recordedRecurringCount,
-            totalExpectedAmount: allRecurring.reduce((acc, r) => acc + r.amount, 0)
+            totalExpectedAmount: dueThisMonth.reduce((acc, r) => acc + r.amount, 0),
+            yearlyDueThisMonth: dueThisMonth.filter(r => r.frequency === 'yearly').map(r => ({ name: r.name, amount: r.amount })),
+            monthlyEquivalent: allRecurring.reduce((acc, r) => acc + monthlyEquivalent(r), 0)
         };
         // Salary categories and "large expense" threshold are configurable (Options page)
         const salaryFilter = "direction = 'IN' AND type IN (SELECT name FROM categories WHERE direction = 'IN' AND role = 'salary')";
@@ -493,7 +559,7 @@ app.get('/api/summary', (req, res) => {
             // Calculate missing recurring expenses for this future month
             let missingRecurringAmount = 0;
             if (i > 0) {
-                missingRecurringAmount = allRecurring.reduce((acc, r) => acc + r.amount, 0);
+                missingRecurringAmount = allRecurring.filter(r => isRecurringDue(r, monthStr)).reduce((acc, r) => acc + r.amount, 0);
             } else {
                 // For current month, subtract recurring that were NOT yet recorded
                 const recordedNames = db.prepare(`
@@ -501,7 +567,7 @@ app.get('/api/summary', (req, res) => {
                 WHERE direction = 'OUT' AND strftime('%Y-%m', date) = ?
             `).all(filterMonth).map(t => t.description);
                 missingRecurringAmount = allRecurring
-                    .filter(r => !recordedNames.includes(r.name))
+                    .filter(r => isRecurringDue(r, filterMonth) && !recordedNames.includes(r.name))
                     .reduce((acc, r) => acc + r.amount, 0);
             }
 

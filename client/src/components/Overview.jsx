@@ -222,7 +222,18 @@ export default function Overview({ onNavigate }) {
                     <div>
                         <span style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>Budget Ricorrente</span>
                         <span style={{ fontSize: '1.1rem', fontWeight: 600 }}>€ {data.currentMonth.recurringStats?.totalExpectedAmount.toFixed(2)}</span>
+                        {data.currentMonth.recurringStats?.yearlyDueThisMonth?.length > 0 && (
+                            <span style={{ display: 'block', fontSize: '0.75rem', color: 'var(--accent-purple)', marginTop: '0.25rem' }}>
+                                incl. annuali: {data.currentMonth.recurringStats.yearlyDueThisMonth.map(r => `${r.name} € ${r.amount.toFixed(2)}`).join(', ')}
+                            </span>
+                        )}
                     </div>
+                    {data.currentMonth.recurringStats?.monthlyEquivalent !== undefined && (
+                        <div>
+                            <span style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>Media mensile (annuali / 12)</span>
+                            <span style={{ fontSize: '1.1rem', fontWeight: 600 }}>€ {data.currentMonth.recurringStats.monthlyEquivalent.toFixed(2)}</span>
+                        </div>
+                    )}
                     <div style={{ flex: 1, minWidth: '200px' }}>
                         <span style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>Incidenza Ricorrente / Totale Uscite</span>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>

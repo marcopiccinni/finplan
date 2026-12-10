@@ -85,6 +85,15 @@ export function seedDemo(db) {
         });
         add(`${months[2]}-16`, 240, 'OUT', auto, manut, 'Officina', 'PAGAMENTO POS OFFICINA ROSSA SNC', 'Tagliando');
         add(`${months[4]}-05`, 35, 'IN', rimborso, null, 'Rimborso spese', 'RIMBORSO SPESE CENA DA GIULIA');
+        add(`${months[3]}-14`, 420, 'OUT', auto, null, 'Assicurazione auto', 'ADDEBITO SDD ASSICURAZIONI ESEMPIO POLIZZA 000');
+
+        // Recurring templates: monthly and yearly (billing month)
+        const rec = db.prepare('INSERT INTO recurring_expenses (name, category, subcategory, amount, min_amount, max_amount, day_of_month, description, frequency, month_of_year) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        rec.run('Affitto', catName(casa), null, 650, null, null, 3, '', 'monthly', null);
+        rec.run('Internet casa', catName(utenze), 'Internet', 24.9, null, null, 15, '', 'monthly', null);
+        rec.run('Bolletta luce', catName(utenze), 'Luce', 45, 35, 60, 12, '', 'monthly', null);
+        rec.run('Assicurazione auto', catName(auto), null, 420, null, null, 14, '', 'yearly', parseInt(months[3].slice(5, 7)));
+        rec.run('Bollo auto', catName(auto), null, 180, null, null, 30, '', 'yearly', 1);
 
         // Shared expenses (fictional people)
         const me = db.prepare('SELECT id FROM people WHERE is_me = 1').get().id;
