@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Wand2, Plus, Trash2, Edit2, Save, X, Play, FlaskConical, RefreshCcw } from 'lucide-react';
+import { Wand2, Plus, Trash2, Edit2, Save, X, FlaskConical, RefreshCcw } from 'lucide-react';
 
 const api = async (url, method = 'GET', body) => {
     const res = await fetch(url, {
@@ -91,7 +91,7 @@ function RuleForm({ initial, categories, onSave, onCancel }) {
                     <input value={r.note ?? ''} onChange={e => set('note', e.target.value)} placeholder="(nessuna)" />
                 </div>
                 <div>
-                    <label className="field-label">Priorità (più bassa = prima)</label>
+                    <label className="field-label">Ordine (numero più basso = controllata prima)</label>
                     <input type="number" value={r.priority ?? 100} onChange={e => set('priority', e.target.value)} />
                 </div>
             </div>
@@ -182,7 +182,7 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                     </button>
                 </div>
                 <p style={{ color: 'var(--text-secondary)', marginTop: 0 }}>
-                    All'import (e quando riapplichi) ogni movimento usa la <strong>prima</strong> regola attiva che corrisponde, in ordine di priorità.
+                    All'import (e quando riapplichi) ogni movimento usa la <strong>prima</strong> regola <strong>attiva</strong> che corrisponde: vengono controllate in ordine crescente (1 prima di 100).
                     La regola può assegnare categoria, sottocategoria, nome e nota; i campi lasciati vuoti restano invariati.
                 </p>
 
@@ -194,16 +194,22 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                     <table className="data-table">
                         <thead>
                             <tr>
-                                <th>Prio</th><th>Condizione</th><th>Categoria</th><th>Sottocat.</th><th>Nome</th><th>Nota</th><th></th>
+                                <th>Attiva</th><th title="Ordine di valutazione: il numero più basso viene controllato per primo">Ordine</th><th>Condizione</th><th>Categoria</th><th>Sottocat.</th><th>Nome</th><th>Nota</th><th></th>
                             </tr>
                         </thead>
                         <tbody>
                             {visible.map(r => editing === r.id ? (
-                                <tr key={r.id}><td colSpan={7}>
+                                <tr key={r.id}><td colSpan={8}>
                                     <RuleForm initial={{ ...r, direction: r.direction || r.category_direction }} categories={categories} onSave={save} onCancel={() => setEditing(null)} />
                                 </td></tr>
                             ) : (
-                                <tr key={r.id} style={{ opacity: r.enabled ? 1 : 0.45 }}>
+                                <tr key={r.id} style={{ opacity: r.enabled ? 1 : 0.55 }}>
+                                    <td>
+                                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', cursor: 'pointer', fontSize: '0.8rem' }} title={r.enabled ? 'Clic per disattivare' : 'Clic per attivare'}>
+                                            <input type="checkbox" checked={!!r.enabled} onChange={() => toggle(r)} />
+                                            {!r.enabled && <span className="chip red">off</span>}
+                                        </label>
+                                    </td>
                                     <td className="muted">{r.priority}</td>
                                     <td>
                                         <span className={`chip ${(r.direction || r.category_direction) === 'IN' ? 'green' : 'red'}`}>{(r.direction || r.category_direction) === 'IN' ? 'IN' : 'OUT'}</span>{' '}
@@ -215,13 +221,12 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                                     <td>{r.name || <span className="muted">—</span>}</td>
                                     <td>{r.note || <span className="muted">—</span>}</td>
                                     <td style={{ whiteSpace: 'nowrap' }}>
-                                        <button className="btn-icon" title={r.enabled ? 'Disattiva' : 'Attiva'} onClick={() => toggle(r)}><Play size={14} style={{ opacity: r.enabled ? 1 : 0.4 }} /></button>
                                         <button className="btn-icon" title="Modifica" onClick={() => setEditing(r.id)}><Edit2 size={14} /></button>
                                         <button className="btn-icon" title="Elimina" onClick={() => remove(r)} style={{ color: 'var(--accent-red)' }}><Trash2 size={14} /></button>
                                     </td>
                                 </tr>
                             ))}
-                            {visible.length === 0 && <tr><td colSpan={7} className="muted">Nessuna regola</td></tr>}
+                            {visible.length === 0 && <tr><td colSpan={8} className="muted">Nessuna regola</td></tr>}
                         </tbody>
                     </table>
                 </div>
@@ -253,6 +258,27 @@ export default function RulesManager({ categories, rules, onChange, draft, clear
                         <span>Nome: <strong>{testResult.name}</strong></span>
                         <span>Nota: <strong>{testResult.note || '—'}</strong></span>
                         <span className="muted">{testResult.rule ? `Regola: ${MATCH_LABELS[testResult.rule.match_type]} "${testResult.rule.pattern}"` : 'Nessuna regola: categoria predefinita'}</span>
+                    </div>
+                )}
+                {testResult?.matches?.length > 0 && (
+                    <div style={{ marginTop: '1rem' }}>
+                        <div className="muted" style={{ fontSize: '0.8rem', marginBottom: '0.4rem' }}>Tutte le regole che corrispondono, nell'ordine in cui vengono controllate:</div>
+                        <table className="data-table">
+                            <tbody>
+                                {testResult.matches.map(m => (
+                                    <tr key={m.id} style={{ opacity: m.enabled ? 1 : 0.6 }}>
+                                        <td style={{ width: '1%' }}>{m.id === testResult.rule_id ? <span className="chip green">usata</span> : !m.enabled ? <span className="chip red">disattivata</span> : <span className="chip">ignorata</span>}</td>
+                                        <td className="muted">{m.priority}</td>
+                                        <td>{MATCH_LABELS[m.match_type]} <strong>{m.pattern}</strong></td>
+                                        <td>{m.category_name || '—'}{m.subcategory_name ? ` › ${m.subcategory_name}` : ''}</td>
+                                        <td style={{ textAlign: 'right' }}>
+                                            {!m.enabled && <button className="btn btn-secondary btn-sm" onClick={async () => { await toggle(m); runTest(); }}>Attiva</button>}
+                                            <button className="btn-icon" title="Modifica" onClick={() => setEditing(m.id)}><Edit2 size={14} /></button>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
                     </div>
                 )}
             </div>

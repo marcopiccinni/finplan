@@ -869,7 +869,10 @@ app.post('/api/rules/test', (req, res) => {
         const { text, direction, amount } = req.body;
         const result = classifyTx(text || '', direction || 'OUT', parseFloat(amount) || 0);
         const rule = result.rule_id ? getRules().find(r => r.id === result.rule_id) : null;
-        res.json({ ...result, rule });
+        // Every rule that matches (disabled ones too), in evaluation order, to explain the result
+        const matches = loadRules(db, { onlyEnabled: false })
+            .filter(r => ruleMatches(r, { text: text || '', direction: direction || 'OUT', amount: parseFloat(amount) || 0 }));
+        res.json({ ...result, rule, matches });
     } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
