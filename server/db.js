@@ -366,9 +366,32 @@ const migrations = {
     // JSON array [{ op: 'and'|'or', match_type, values: [...] }]; NULL = single legacy pattern/match_type
     try { db.exec('ALTER TABLE rules ADD COLUMN conditions TEXT'); }
     catch (e) { if (!e.message.includes('duplicate column')) throw e; }
+  },
+  15: (db) => {
+    console.log('Applying Migration 15: Flexible recurrence and average amounts for recurring expenses');
+    const addCol = (table, def) => {
+      try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${def}`); }
+      catch (e) { if (!e.message.includes('duplicate column')) throw e; }
+    };
+    // schedule_mode: 'interval' = every interval_months months from start_month; 'months' = in the listed months (e.g. "1,6,11")
+    addCol('recurring_expenses', "schedule_mode TEXT NOT NULL DEFAULT 'interval'");
+    addCol('recurring_expenses', 'interval_months INTEGER NOT NULL DEFAULT 1');
+    addCol('recurring_expenses', 'months TEXT');
+    addCol('recurring_expenses', 'start_month TEXT');   // YYYY-MM: first due month (anchor) / from
+    addCol('recurring_expenses', 'end_month TEXT');     // YYYY-MM: last month (optional)
+    // Amount as the average of real movements (their names), over the last average_window months (0 = all)
+    addCol('recurring_expenses', 'is_average INTEGER NOT NULL DEFAULT 0');
+    addCol('recurring_expenses', 'average_sources TEXT'); // JSON array of movement names
+    addCol('recurring_expenses', 'average_window INTEGER NOT NULL DEFAULT 12');
+    // Old yearly templates: every 12 months, anchored on their billing month
+    const y = new Date().getFullYear();
+    db.prepare("SELECT id, month_of_year FROM recurring_expenses WHERE frequency = 'yearly'").all().forEach(r => {
+      const m = Math.min(12, Math.max(1, parseInt(r.month_of_year) || 1));
+      db.prepare('UPDATE recurring_expenses SET interval_months = 12, start_month = ? WHERE id = ?').run(`${y}-${String(m).padStart(2, '0')}`, r.id);
+    });
   }
 };
-const TARGET_VERSION = 14; // Increment this number when making schema changes
+const TARGET_VERSION = 15; // Increment this number when making schema changes
 
 console.log(`Database version: ${currentVersion}. Target version: ${TARGET_VERSION}`);
 

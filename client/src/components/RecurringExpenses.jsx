@@ -1,289 +1,267 @@
-import React, { useEffect, useState } from 'react';
-import { RefreshCcw, Plus, Trash2, Edit2, X, Wallet, TrendingDown, CalendarClock, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Trash2, Edit2, X, Wallet, CalendarClock, CalendarDays, Sigma, ChevronDown, ChevronUp } from 'lucide-react';
+import RecurringForm, { emptyRecurring, toForm, eur, monthLabel, MONTHS_SHORT } from './recurring/RecurringForm';
 
-const MONTH_NAMES = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
-const monthlyEq = (t) => t.frequency === 'yearly' ? t.amount / 12 : t.amount;
-const describeSchedule = (t) => t.frequency === 'yearly'
-    ? `Annuale · ${t.day_of_month || 1} ${MONTH_NAMES[(t.month_of_year || 1) - 1]}`
-    : `Mensile · giorno ${t.day_of_month || 1}`;
+const api = async (url, method = 'GET', body) => {
+    const res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Errore');
+    return data;
+};
 
-// Frequency / billing month / day fields, plus detection from past movements
-function ScheduleFields({ value, onChange, selectStyle, compact }) {
-    const [detecting, setDetecting] = useState(false);
-    const [hint, setHint] = useState(null);
-    const set = (patch) => onChange({ ...value, ...patch });
-
-    const detect = async () => {
-        if (!value.name) return setHint('Scrivi prima il nome (come appare nei movimenti)');
-        setDetecting(true);
-        try {
-            const d = await fetch(`/api/recurring/detect?name=${encodeURIComponent(value.name)}`).then(r => r.json());
-            if (!d.found) { setHint('Nessun movimento trovato con questo nome'); return; }
-            onChange({
-                ...value,
-                frequency: d.frequency,
-                month_of_year: d.month_of_year,
-                day_of_month: d.day_of_month,
-                amount: value.amount || d.amount,
-                min_amount: value.min_amount || (d.min_amount !== d.max_amount ? d.min_amount : ''),
-                max_amount: value.max_amount || (d.min_amount !== d.max_amount ? d.max_amount : '')
-            });
-            setHint(`${d.found} movimenti trovati, ultimo il ${d.last_date}: ${d.frequency === 'yearly' ? `annuale, a ${MONTH_NAMES[d.month_of_year - 1]}` : 'mensile'}, giorno ${d.day_of_month}, circa € ${d.amount.toFixed(2)}`);
-        } catch (err) { setHint(err.message); }
-        finally { setDetecting(false); }
-    };
-
-    const label = { display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' };
-    return (
-        <>
-            <div>
-                {!compact && <label style={label}>Frequenza</label>}
-                <select value={value.frequency || 'monthly'} onChange={e => set({ frequency: e.target.value, month_of_year: value.month_of_year || new Date().getMonth() + 1 })} style={selectStyle}>
-                    <option value="monthly">Mensile</option>
-                    <option value="yearly">Annuale</option>
-                </select>
-            </div>
-            {value.frequency === 'yearly' && (
-                <div>
-                    {!compact && <label style={label}>Mese di fatturazione</label>}
-                    <select value={value.month_of_year || 1} onChange={e => set({ month_of_year: parseInt(e.target.value) })} style={selectStyle}>
-                        {MONTH_NAMES.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
-                    </select>
-                </div>
-            )}
-            <div>
-                {!compact && <label style={label}>Giorno</label>}
-                <input type="number" min="1" max="31" value={value.day_of_month || ''} onChange={e => set({ day_of_month: e.target.value })} placeholder="Giorno" />
-            </div>
-            <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={detect} disabled={detecting} style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-                    <Search size={14} /> Rileva dai movimenti
-                </button>
-                {hint && <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{hint}</span>}
-            </div>
-        </>
-    );
-}
+const kindOf = (t) => t.schedule_mode === 'months' ? 'Mesi specifici'
+    : ({ 1: 'Mensili', 2: 'Bimestrali', 3: 'Trimestrali', 4: 'Quadrimestrali', 6: 'Semestrali', 12: 'Annuali' }[t.interval_months]
+        || (t.interval_months % 12 === 0 ? 'Pluriennali' : `Ogni ${t.interval_months} mesi`));
 
 export default function RecurringExpenses() {
     const [templates, setTemplates] = useState([]);
-    const [categories, setCategories] = useState([]); // Dynamic categories (names)
-    const [catObjs, setCatObjs] = useState([]);
-    const subsFor = (name) => catObjs.find(c => c.name === name)?.subcategories || [];
+    const [categories, setCategories] = useState([]);
     const [loading, setLoading] = useState(true);
-    const [editingTemplate, setEditingTemplate] = useState(null);
-    const [form, setForm] = useState({
-        name: '', category: '', subcategory: '', amount: '', min_amount: '', max_amount: '', day_of_month: '1', description: '', frequency: 'monthly', month_of_year: ''
-    });
+    const [editing, setEditing] = useState(null);
+    const [showAdd, setShowAdd] = useState(false);
+    const [showEnded, setShowEnded] = useState(false);
+    const [groupBy, setGroupBy] = useState('category'); // category | kind
+    const [sort, setSort] = useState({ key: 'monthly_amount', dir: -1 });
 
-    const fetchData = () => {
-        setLoading(true);
-        Promise.all([
-            fetch('/api/recurring').then(res => res.json()),
-            fetch(`/api/categories?_t=${Date.now()}`).then(res => res.json())
-        ]).then(([templatesData, catsData]) => {
-            setTemplates(templatesData);
-            const outCats = catsData.filter(c => c.direction === 'OUT');
-            setCatObjs(outCats);
-            setCategories(outCats.map(c => c.name));
-            setLoading(false);
-        }).catch(err => {
-            console.error(err);
-            setLoading(false);
-        });
+    const fetchData = async () => {
+        try {
+            const [t, c] = await Promise.all([api('/api/recurring'), api(`/api/categories?_t=${Date.now()}`)]);
+            setTemplates(t);
+            setCategories(c.filter(x => x.direction === 'OUT'));
+        } catch (err) { console.error(err); }
+        finally { setLoading(false); }
     };
-
     useEffect(() => { fetchData(); }, []);
 
-    const handleSubmit = (e) => {
-        e.preventDefault();
-        fetch('/api/recurring', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(form)
-        }).then(() => {
-            fetchData();
-            setForm({ name: '', category: '', subcategory: '', amount: '', min_amount: '', max_amount: '', day_of_month: '1', description: '', frequency: 'monthly', month_of_year: '' });
-        });
+    const create = async (f) => {
+        try { await api('/api/recurring', 'POST', f); setShowAdd(false); fetchData(); } catch (err) { alert(err.message); }
+    };
+    const save = async (f) => {
+        try { await api(`/api/recurring/${editing.id}`, 'PUT', f); setEditing(null); fetchData(); } catch (err) { alert(err.message); }
+    };
+    const remove = async (t) => {
+        if (!window.confirm(`Eliminare la spesa ricorrente "${t.name}"?`)) return;
+        try { await api(`/api/recurring/${t.id}`, 'DELETE'); fetchData(); } catch (err) { alert(err.message); }
     };
 
-    const handleEditSubmit = (e) => {
-        e.preventDefault();
-        fetch(`/api/recurring/${editingTemplate.id}`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(editingTemplate)
-        }).then(() => {
-            setEditingTemplate(null);
-            fetchData();
-        });
-    };
+    const active = templates.filter(t => !t.ended);
+    const visible = templates.filter(t => showEnded || !t.ended);
+    const thisMonth = new Date().toISOString().slice(0, 7);
 
-    const deleteTemplate = (id) => {
-        if (window.confirm('Eliminare questa spesa ricorrente?')) {
-            fetch(`/api/recurring/${id}`, { method: 'DELETE' }).then(fetchData);
+    const totals = useMemo(() => ({
+        monthly: active.reduce((s, t) => s + t.monthly_amount, 0),
+        yearly: active.reduce((s, t) => s + t.yearly_amount, 0),
+        fixedMonthly: active.filter(t => t.is_monthly).reduce((s, t) => s + t.effective_amount, 0),
+        dueNow: active.filter(t => t.due_next_12.includes(thisMonth)),
+        averages: active.filter(t => t.is_average).length
+    }), [templates]);
+
+    // Aggregates standardized per month and per year
+    const groups = useMemo(() => {
+        const m = new Map();
+        active.forEach(t => {
+            const k = groupBy === 'category' ? t.category : kindOf(t);
+            const g = m.get(k) || { key: k, count: 0, monthly: 0, yearly: 0 };
+            g.count++; g.monthly += t.monthly_amount; g.yearly += t.yearly_amount;
+            m.set(k, g);
+        });
+        return [...m.values()].sort((a, b) => b.yearly - a.yearly);
+    }, [templates, groupBy]);
+
+    // Next 12 months: what is actually due each month
+    const calendar = useMemo(() => {
+        const out = [];
+        const now = new Date();
+        for (let i = 0; i < 12; i++) {
+            const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+            const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+            const due = active.filter(t => t.due_next_12.includes(key));
+            out.push({
+                key, label: `${MONTHS_SHORT[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`,
+                monthly: due.filter(t => t.is_monthly).reduce((s, t) => s + t.effective_amount, 0),
+                other: due.filter(t => !t.is_monthly).reduce((s, t) => s + t.effective_amount, 0),
+                others: due.filter(t => !t.is_monthly)
+            });
         }
-    };
+        return out;
+    }, [templates]);
+    const maxCal = Math.max(1, ...calendar.map(c => c.monthly + c.other));
 
-    const monthlyTemplates = templates.filter(t => t.frequency !== 'yearly');
-    const yearlyTemplates = templates.filter(t => t.frequency === 'yearly');
-    const totalExpected = monthlyTemplates.reduce((acc, t) => acc + t.amount, 0);
-    const totalYearly = yearlyTemplates.reduce((acc, t) => acc + t.amount, 0);
-    const totalMonthlyEq = templates.reduce((acc, t) => acc + monthlyEq(t), 0);
-    // Yearly payments in the next 12 months, in order
-    const nowMonth = new Date().getMonth() + 1;
-    const upcomingYearly = [...yearlyTemplates].sort((a, b) =>
-        ((a.month_of_year - nowMonth + 12) % 12) - ((b.month_of_year - nowMonth + 12) % 12) || (a.day_of_month || 1) - (b.day_of_month || 1));
+    const sorted = [...visible].sort((a, b) => {
+        const va = a[sort.key], vb = b[sort.key];
+        if (typeof va === 'string' || typeof vb === 'string') return String(va || '').localeCompare(String(vb || '')) * sort.dir;
+        return ((va || 0) - (vb || 0)) * sort.dir;
+    });
+    const th = (key, label, cls) => (
+        <th className={cls} style={{ cursor: 'pointer', whiteSpace: 'nowrap' }} onClick={() => setSort(s => ({ key, dir: s.key === key ? -s.dir : (typeof templates[0]?.[key] === 'string' ? 1 : -1) }))}>
+            {label}{sort.key === key && (sort.dir > 0 ? <ChevronUp size={12} /> : <ChevronDown size={12} />)}
+        </th>
+    );
 
     if (loading) return <div className="glass-panel" style={{ padding: '2rem' }}>Caricamento...</div>;
 
-    const selectStyle = {
-        padding: '0.5rem',
-        borderRadius: '6px',
-        border: '1px solid var(--glass-border)',
-        background: '#1a1a1a',
-        color: 'white',
-        outline: 'none',
-        width: '100%'
-    };
+    const card = (label, value, sub, Icon, color) => (
+        <div className="glass-panel stat-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--text-secondary)' }}>{label}</span>
+                <Icon size={20} style={{ color }} />
+            </div>
+            <span className="stat-value" style={{ color }}>{value}</span>
+            <p style={{ margin: '0.5rem 0 0', fontSize: '0.75rem', opacity: 0.7 }}>{sub}</p>
+        </div>
+    );
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.5rem' }}>
-                <div className="glass-panel stat-card">
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span style={{ color: 'var(--text-secondary)' }}>Spese Fisse Mensili (Stimate)</span>
-                        <TrendingDown size={20} style={{ color: 'var(--accent-red)' }} />
-                    </div>
-                    <span className="stat-value" style={{ color: 'var(--accent-red)' }}>€ {totalExpected.toFixed(2)}</span>
-                    <p style={{ margin: '0.5rem 0 0', fontSize: '0.75rem', opacity: 0.7 }}>{monthlyTemplates.length} spese mensili</p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '1.5rem' }}>
+                {card('Costo standard al mese', eur(totals.monthly), `Tutte le ${active.length} ricorrenti riportate a 1 mese`, Wallet, 'var(--accent-blue)')}
+                {card('Costo standard all\'anno', eur(totals.yearly), 'Tutte le ricorrenti su 12 mesi', CalendarDays, 'var(--accent-purple)')}
+                {card('Fisse ogni mese', eur(totals.fixedMonthly), `${active.filter(t => t.is_monthly).length} spese mensili`, CalendarClock, 'var(--accent-red)')}
+                {card('In scadenza questo mese', eur(totals.dueNow.reduce((s, t) => s + t.effective_amount, 0)),
+                    `${totals.dueNow.length} spese${totals.averages ? ` · ${totals.averages} con importo medio` : ''}`, Sigma, 'var(--accent-green)')}
+            </div>
+
+            {/* Add */}
+            <div className="glass-panel" style={{ padding: '1.5rem 2rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
+                    <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}><Plus size={20} style={{ color: 'var(--accent-blue)' }} /> Aggiungi spesa ricorrente</h3>
+                    <button className="btn btn-secondary btn-sm" onClick={() => setShowAdd(s => !s)}>{showAdd ? 'Chiudi' : 'Apri'}</button>
                 </div>
-                <div className="glass-panel stat-card">
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span style={{ color: 'var(--text-secondary)' }}>Spese Annuali</span>
-                        <CalendarClock size={20} style={{ color: 'var(--accent-purple)' }} />
+                {showAdd && <div style={{ marginTop: '1.25rem' }}><RecurringForm initial={emptyRecurring()} categories={categories} onSave={create} submitLabel="Aggiungi" /></div>}
+            </div>
+
+            {/* Aggregates */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))', gap: '1.5rem' }}>
+                <div className="glass-panel" style={{ padding: '1.5rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
+                        <h3 style={{ margin: 0 }}>Riepilogo standardizzato</h3>
+                        <div className="tabs">
+                            <button className={`tab ${groupBy === 'category' ? 'active' : ''}`} onClick={() => setGroupBy('category')}>Per categoria</button>
+                            <button className={`tab ${groupBy === 'kind' ? 'active' : ''}`} onClick={() => setGroupBy('kind')}>Per ricorrenza</button>
+                        </div>
                     </div>
-                    <span className="stat-value" style={{ color: 'var(--accent-purple)' }}>€ {totalYearly.toFixed(2)}</span>
-                    <p style={{ margin: '0.5rem 0 0', fontSize: '0.75rem', opacity: 0.7 }}>
-                        {upcomingYearly.length ? <>Prossima: {upcomingYearly[0].name} a {MONTH_NAMES[upcomingYearly[0].month_of_year - 1]}</> : 'Nessuna spesa annuale'}
-                    </p>
+                    <div className="table-wrap">
+                        <table className="data-table">
+                            <thead><tr><th>{groupBy === 'category' ? 'Categoria' : 'Ricorrenza'}</th><th className="num">N.</th><th className="num">Al mese</th><th className="num">All'anno</th><th className="num">%</th></tr></thead>
+                            <tbody>
+                                {groups.map(g => (
+                                    <tr key={g.key}>
+                                        <td>{g.key}</td>
+                                        <td className="num muted">{g.count}</td>
+                                        <td className="num">{eur(g.monthly)}</td>
+                                        <td className="num">{eur(g.yearly)}</td>
+                                        <td className="num muted">{totals.yearly ? Math.round(g.yearly / totals.yearly * 100) : 0}%</td>
+                                    </tr>
+                                ))}
+                                <tr style={{ fontWeight: 700 }}>
+                                    <td>Totale</td><td className="num">{active.length}</td><td className="num">{eur(totals.monthly)}</td><td className="num">{eur(totals.yearly)}</td><td className="num">100%</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
-                <div className="glass-panel stat-card">
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                        <span style={{ color: 'var(--text-secondary)' }}>Costo medio mensile</span>
-                        <Wallet size={20} style={{ color: 'var(--accent-blue)' }} />
+
+                <div className="glass-panel" style={{ padding: '1.5rem' }}>
+                    <h3 style={{ marginTop: 0 }}>Prossimi 12 mesi</h3>
+                    <p className="muted" style={{ marginTop: 0, fontSize: '0.8rem' }}>Quanto scade davvero ogni mese: le non mensili pesano solo nel loro mese.</p>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(36px, 1fr))', gap: '0.35rem', alignItems: 'end', overflowX: 'auto' }}>
+                        {calendar.map(c => (
+                            <div key={c.key} style={{ textAlign: 'center', fontSize: '0.7rem' }}
+                                title={`Mensili ${eur(c.monthly)}\nAltre ${eur(c.other)}${c.others.length ? '\n' + c.others.map(t => `· ${t.name} ${eur(t.effective_amount)}`).join('\n') : ''}`}>
+                                <div style={{ height: '110px', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
+                                    <div style={{ height: `${c.other / maxCal * 110}px`, background: 'var(--accent-purple)', borderRadius: '3px 3px 0 0' }} />
+                                    <div style={{ height: `${c.monthly / maxCal * 110}px`, background: 'var(--accent-blue)', opacity: 0.6, borderRadius: c.other ? 0 : '3px 3px 0 0' }} />
+                                </div>
+                                <div className="muted">{c.label}</div>
+                                <div style={{ fontWeight: 600 }}>{Math.round(c.monthly + c.other).toLocaleString('it-IT')}</div>
+                            </div>
+                        ))}
                     </div>
-                    <span className="stat-value" style={{ color: 'var(--accent-blue)' }}>€ {totalMonthlyEq.toFixed(2)}</span>
-                    <p style={{ margin: '0.5rem 0 0', fontSize: '0.75rem', opacity: 0.7 }}>Mensili + annuali divise per 12</p>
+                    <div className="muted" style={{ fontSize: '0.75rem', marginTop: '0.5rem', display: 'flex', gap: '1rem' }}>
+                        <span><span style={{ color: 'var(--accent-blue)' }}>■</span> mensili</span>
+                        <span><span style={{ color: 'var(--accent-purple)' }}>■</span> altre ricorrenze (passa sopra per i dettagli)</span>
+                    </div>
                 </div>
             </div>
 
-            <div className="glass-panel" style={{ padding: '2rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1.5rem' }}>
-                    <Plus size={20} style={{ color: 'var(--accent-blue)' }} />
-                    <h3 style={{ margin: 0 }}>Aggiungi Spesa Ricorrente</h3>
-                </div>
-                <form onSubmit={handleSubmit} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem', alignItems: 'end' }}>
-                    <div>
-                        <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Nome (es. Affitto)</label>
-                        <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} required />
-                    </div>
-                    <div>
-                        <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Categoria</label>
-                        <select value={form.category} onChange={e => setForm({ ...form, category: e.target.value, subcategory: '' })} required style={selectStyle}>
-                            <option value="">Seleziona...</option>
-                            {categories.map(c => <option key={c} value={c}>{c}</option>)}
-                        </select>
-                    </div>
-                    {subsFor(form.category).length > 0 && (
-                        <div>
-                            <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Sottocategoria</label>
-                            <select value={form.subcategory} onChange={e => setForm({ ...form, subcategory: e.target.value })} style={selectStyle}>
-                                <option value="">(nessuna)</option>
-                                {subsFor(form.category).map(sc => <option key={sc.id} value={sc.name}>{sc.name}</option>)}
-                            </select>
-                        </div>
+            {/* List */}
+            <div className="glass-panel" style={{ padding: 0, overflow: 'hidden' }}>
+                <div style={{ padding: '1.25rem 1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', borderBottom: '1px solid var(--glass-border)' }}>
+                    <h3 style={{ margin: 0 }}>Spese ricorrenti ({visible.length})</h3>
+                    {templates.some(t => t.ended) && (
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}>
+                            <input type="checkbox" checked={showEnded} onChange={e => setShowEnded(e.target.checked)} /> Mostra terminate
+                        </label>
                     )}
-                    <div>
-                        <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Importo Atteso (€)</label>
-                        <input type="number" step="0.01" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} required />
-                    </div>
-                    <div>
-                        <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Min (€, opz)</label>
-                        <input type="number" step="0.01" value={form.min_amount} onChange={e => setForm({ ...form, min_amount: e.target.value })} />
-                    </div>
-                    <div>
-                        <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.85rem' }}>Max (€, opz)</label>
-                        <input type="number" step="0.01" value={form.max_amount} onChange={e => setForm({ ...form, max_amount: e.target.value })} />
-                    </div>
-                    <ScheduleFields value={form} onChange={setForm} selectStyle={selectStyle} />
-                    <button type="submit" className="btn btn-primary" style={{ height: '42px' }}>Aggiungi</button>
-                </form>
+                </div>
+                <div className="table-wrap">
+                    <table className="data-table">
+                        <thead>
+                            <tr>
+                                {th('name', 'Nome')}
+                                {th('category', 'Categoria')}
+                                {th('schedule_text', 'Ricorrenza')}
+                                {th('effective_amount', 'A scadenza', 'num')}
+                                {th('monthly_amount', 'Al mese', 'num')}
+                                {th('yearly_amount', "All'anno", 'num')}
+                                {th('next_due', 'Prossima')}
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {sorted.map(t => (
+                                <tr key={t.id} style={{ opacity: t.ended ? 0.5 : 1 }}>
+                                    <td>
+                                        <div style={{ fontWeight: 600 }}>{t.name}</div>
+                                        {t.is_average && (
+                                            <div className="muted" style={{ fontSize: '0.75rem' }} title={t.average_sources.join('\n')}>
+                                                <span className="chip blue" style={{ fontSize: '0.65rem' }}>media</span>{' '}
+                                                {t.average?.count ? `${t.average.count} mov. in ${t.average.months} mesi` : 'nessun movimento'} · {t.average_sources.length} {t.average_sources.length === 1 ? 'spesa' : 'spese'}
+                                            </div>
+                                        )}
+                                        {t.note && <div className="muted" style={{ fontSize: '0.75rem' }}>{t.note}</div>}
+                                    </td>
+                                    <td>{t.category}{t.subcategory ? <span className="muted"> › {t.subcategory}</span> : null}</td>
+                                    <td>
+                                        <span className={t.is_monthly ? '' : 'chip blue'}>{t.schedule_text}</span>
+                                        <div className="muted" style={{ fontSize: '0.72rem' }}>
+                                            giorno {t.day_of_month || 1}{t.start_month && !t.is_monthly ? '' : t.start_month ? ` · dal ${monthLabel(t.start_month)}` : ''}{t.end_month ? ` · fino a ${monthLabel(t.end_month)}` : ''}
+                                        </div>
+                                    </td>
+                                    <td className="num">
+                                        <strong>{eur(t.effective_amount)}</strong>
+                                        {!t.is_average && (t.min_amount || t.max_amount) ? <div className="muted" style={{ fontSize: '0.72rem' }}>{t.min_amount ? eur(t.min_amount) : '?'} – {t.max_amount ? eur(t.max_amount) : '?'}</div> : null}
+                                        {t.is_average && t.average?.count ? <div className="muted" style={{ fontSize: '0.72rem' }}>{eur(t.average.min)} – {eur(t.average.max)}</div> : null}
+                                    </td>
+                                    <td className="num">{eur(t.monthly_amount)}</td>
+                                    <td className="num">{eur(t.yearly_amount)}</td>
+                                    <td style={{ whiteSpace: 'nowrap' }}>{t.ended ? <span className="chip">terminata</span> : monthLabel(t.next_due)}</td>
+                                    <td style={{ whiteSpace: 'nowrap' }}>
+                                        <button className="btn-icon" title="Modifica" onClick={() => setEditing(t)}><Edit2 size={15} /></button>
+                                        <button className="btn-icon" title="Elimina" onClick={() => remove(t)} style={{ color: 'var(--accent-red)' }}><Trash2 size={15} /></button>
+                                    </td>
+                                </tr>
+                            ))}
+                            {sorted.length > 0 && (
+                                <tr style={{ fontWeight: 700 }}>
+                                    <td colSpan={4}>Totale (attive)</td>
+                                    <td className="num">{eur(totals.monthly)}</td>
+                                    <td className="num">{eur(totals.yearly)}</td>
+                                    <td colSpan={2}></td>
+                                </tr>
+                            )}
+                            {sorted.length === 0 && <tr><td colSpan={8} className="muted">Nessuna spesa ricorrente</td></tr>}
+                        </tbody>
+                    </table>
+                </div>
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.5rem' }}>
-                {templates.map(template => (
-                    <div key={template.id} className="glass-panel" style={{ padding: '1.5rem', position: 'relative' }}>
-                        <div style={{ position: 'absolute', top: '1rem', right: '1rem', display: 'flex', gap: '0.5rem' }}>
-                            <button onClick={() => setEditingTemplate(template)} style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}>
-                                <Edit2 size={16} />
-                            </button>
-                            <button onClick={() => deleteTemplate(template.id)} style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}>
-                                <Trash2 size={16} />
-                            </button>
-                        </div>
-                        <h4 style={{ margin: '0 0 0.5rem 0' }}>{template.name}</h4>
-                        <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
-                            <span className="badge">{template.category}{template.subcategory ? ` › ${template.subcategory}` : ''}</span>
-                            <span style={{ marginLeft: '1rem' }} className={template.frequency === 'yearly' ? 'chip blue' : ''}>{describeSchedule(template)}</span>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <span style={{ fontSize: '1.25rem', fontWeight: 'bold' }}>
-                                € {template.amount.toFixed(2)}
-                                {template.frequency === 'yearly' && <span style={{ fontSize: '0.75rem', fontWeight: 'normal', opacity: 0.7 }}> /anno (≈ € {(template.amount / 12).toFixed(2)}/mese)</span>}
-                            </span>
-                            {(template.min_amount || template.max_amount) && (
-                                <span style={{ fontSize: '0.85rem', opacity: 0.7 }}>
-                                    Range: {template.min_amount ? `€${template.min_amount}` : '?'} - {template.max_amount ? `€${template.max_amount}` : '?'}
-                                </span>
-                            )}
-                        </div>
-                    </div>
-                ))}
-            </div>
-
-            {editingTemplate && (
-                <div style={{
-                    position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh',
-                    background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(8px)',
-                    display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000
-                }}>
-                    <div className="glass-panel" style={{ width: '90%', maxWidth: '500px', padding: '2rem', position: 'relative' }}>
-                        <button onClick={() => setEditingTemplate(null)} style={{ position: 'absolute', top: '1rem', right: '1rem', background: 'none', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}>
-                            <X size={20} />
-                        </button>
-                        <h3 style={{ margin: '0 0 1.5rem 0' }}>Modifica Spesa Ricorrente</h3>
-                        <form onSubmit={handleEditSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1.2rem' }}>
-                            <input value={editingTemplate.name} onChange={e => setEditingTemplate({ ...editingTemplate, name: e.target.value })} placeholder="Nome" required />
-                            <select value={editingTemplate.category} onChange={e => setEditingTemplate({ ...editingTemplate, category: e.target.value, subcategory: '' })} style={selectStyle} required>
-                                {categories.map(c => <option key={c} value={c}>{c}</option>)}
-                            </select>
-                            {subsFor(editingTemplate.category).length > 0 && (
-                                <select value={editingTemplate.subcategory || ''} onChange={e => setEditingTemplate({ ...editingTemplate, subcategory: e.target.value })} style={selectStyle}>
-                                    <option value="">(nessuna sottocategoria)</option>
-                                    {subsFor(editingTemplate.category).map(sc => <option key={sc.id} value={sc.name}>{sc.name}</option>)}
-                                </select>
-                            )}
-                            <input type="number" step="0.01" value={editingTemplate.amount} onChange={e => setEditingTemplate({ ...editingTemplate, amount: e.target.value })} placeholder="Importo Atteso" required />
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '1rem' }}>
-                                <ScheduleFields value={editingTemplate} onChange={setEditingTemplate} selectStyle={selectStyle} compact />
-                            </div>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                                <input type="number" step="0.01" value={editingTemplate.min_amount || ''} onChange={e => setEditingTemplate({ ...editingTemplate, min_amount: e.target.value })} placeholder="Min" />
-                                <input type="number" step="0.01" value={editingTemplate.max_amount || ''} onChange={e => setEditingTemplate({ ...editingTemplate, max_amount: e.target.value })} placeholder="Max" />
-                            </div>
-                            <button type="submit" className="btn btn-primary">Salva Modifiche</button>
-                        </form>
+            {editing && (
+                <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && setEditing(null)}>
+                    <div className="modal glass-panel" style={{ maxWidth: '820px', width: '95%', maxHeight: '92vh', overflowY: 'auto', padding: '1.75rem', position: 'relative' }}>
+                        <button onClick={() => setEditing(null)} className="btn-icon" style={{ position: 'absolute', top: '1rem', right: '1rem' }}><X size={20} /></button>
+                        <h3 style={{ marginTop: 0 }}>Modifica: {editing.name}</h3>
+                        <RecurringForm key={editing.id} initial={toForm(editing)} categories={categories} onSave={save} onCancel={() => setEditing(null)} submitLabel="Salva modifiche" />
                     </div>
                 </div>
             )}

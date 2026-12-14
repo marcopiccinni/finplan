@@ -38,6 +38,7 @@ export function seedDemo(db) {
         const casa = catId('Casa (Affitto/Mutuo)', 'OUT');
         const stip = catId('Stipendio', 'IN');
         const rimborso = catId('Rimborso', 'IN');
+        const tasse = catId('Tasse', 'OUT');
 
         // Rules (fictional merchants)
         rule('GPL', auto, gpl, null, null, 'contains', 50);
@@ -87,13 +88,18 @@ export function seedDemo(db) {
         add(`${months[4]}-05`, 35, 'IN', rimborso, null, 'Rimborso spese', 'RIMBORSO SPESE CENA DA GIULIA');
         add(`${months[3]}-14`, 420, 'OUT', auto, null, 'Assicurazione auto', 'ADDEBITO SDD ASSICURAZIONI ESEMPIO POLIZZA 000');
 
-        // Recurring templates: monthly and yearly (billing month)
-        const rec = db.prepare('INSERT INTO recurring_expenses (name, category, subcategory, amount, min_amount, max_amount, day_of_month, description, frequency, month_of_year) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-        rec.run('Affitto', catName(casa), null, 650, null, null, 3, '', 'monthly', null);
-        rec.run('Internet casa', catName(utenze), 'Internet', 24.9, null, null, 15, '', 'monthly', null);
-        rec.run('Bolletta luce', catName(utenze), 'Luce', 45, 35, 60, 12, '', 'monthly', null);
-        rec.run('Assicurazione auto', catName(auto), null, 420, null, null, 14, '', 'yearly', parseInt(months[3].slice(5, 7)));
-        rec.run('Bollo auto', catName(auto), null, 180, null, null, 30, '', 'yearly', 1);
+        // Recurring templates: monthly, bimonthly with average of real bills, yearly, every 2 years, specific months
+        const y = months[0].slice(0, 4);
+        const rec = db.prepare(`INSERT INTO recurring_expenses (name, category, subcategory, amount, min_amount, max_amount, day_of_month, description,
+            frequency, month_of_year, schedule_mode, interval_months, months, start_month, is_average, average_sources, average_window)
+            VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+        rec.run('Affitto', catName(casa), null, 650, null, null, 3, 'monthly', null, 'interval', 1, null, null, 0, '[]', 12);
+        rec.run('Internet casa', catName(utenze), 'Internet', 24.9, null, null, 15, 'monthly', null, 'interval', 1, null, null, 0, '[]', 12);
+        rec.run('Bolletta luce', catName(utenze), 'Luce', 45, 35, 60, 12, 'monthly', null, 'interval', 1, null, null, 1, JSON.stringify(['Bolletta luce']), 12);
+        rec.run('Assicurazione auto', catName(auto), null, 420, null, null, 14, 'yearly', parseInt(months[3].slice(5, 7)), 'interval', 12, null, months[3], 0, '[]', 12);
+        rec.run('Bollo auto', catName(auto), null, 180, null, null, 30, 'yearly', 1, 'interval', 12, null, `${y}-01`, 0, '[]', 12);
+        rec.run('Revisione auto', catName(auto), 'Manutenzione', 79, null, null, 20, 'yearly', 5, 'interval', 24, null, `${y}-05`, 0, '[]', 12);
+        rec.run('Acconti tasse', catName(tasse), null, 300, null, null, 30, 'yearly', 6, 'months', 12, '6,11', null, 0, '[]', 12);
 
         // Shared expenses (fictional people)
         const me = db.prepare('SELECT id FROM people WHERE is_me = 1').get().id;

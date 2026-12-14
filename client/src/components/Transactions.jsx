@@ -278,17 +278,19 @@ export default function Transactions({ direction, title, globalFilters, setGloba
     };
 
     const handleSaveAsRecurring = async (item) => {
-        // Look at past movements with the same name to guess monthly vs yearly
+        // Guess the interval from past movements with the same name (1 = monthly, 2 = bimonthly, 12 = yearly…)
         let detected = {};
         try { detected = await fetch(`/api/recurring/detect?name=${encodeURIComponent(item.description || '')}`).then(r => r.json()); } catch { }
-        const frequency = detected.found ? detected.frequency : 'monthly';
-        const month = parseInt(item.date.split('-')[1]);
-        const msg = frequency === 'yearly'
-            ? `Salvare "${item.description}" come spesa ANNUALE (mese di fatturazione: ${month})? Annulla per salvarla come mensile.`
-            : `Salvare "${item.description}" come spesa MENSILE? Annulla per salvarla come annuale.`;
-        const keep = confirm(msg);
-        const finalFrequency = keep ? frequency : (frequency === 'yearly' ? 'monthly' : 'yearly');
-        await fetch('/api/recurring', {
+        const guess = detected.found ? detected.interval_months : 1;
+        const label = { 1: 'mensile', 2: 'bimestrale', 3: 'trimestrale', 4: 'quadrimestrale', 6: 'semestrale', 12: 'annuale', 24: 'ogni 2 anni' };
+        const answer = window.prompt(
+            `Salvare "${item.description}" come spesa ricorrente.\nOgni quanti mesi si ripete? (1 = mensile, 2 = bimestrale, 3 = trimestrale, 12 = annuale)\n` +
+            (detected.found ? `Dai movimenti sembra ${label[guess] || `ogni ${guess} mesi`}.` : ''), String(guess));
+        if (answer === null) return;
+        const interval = Math.max(1, parseInt(answer) || 1);
+        // With more than one movement, propose the average of the real ones
+        const useAverage = detected.found > 1 && window.confirm(`Usare come importo la media dei movimenti reali "${item.description}" (circa € ${Number(detected.amount).toFixed(2)}) invece di € ${item.amount.toFixed(2)} fissi?`);
+        const res = await fetch('/api/recurring', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -299,10 +301,14 @@ export default function Transactions({ direction, title, globalFilters, setGloba
                 amount: item.amount,
                 day_of_month: item.date.split('-')[2] || 1,
                 description: item.raw_description || '',
-                frequency: finalFrequency,
-                month_of_year: month
+                schedule_mode: 'interval',
+                interval_months: interval,
+                start_month: item.date.slice(0, 7),
+                is_average: useAverage,
+                average_sources: useAverage ? [item.description] : []
             })
         });
+        if (!res.ok) { const d = await res.json().catch(() => ({})); alert(d.error || 'Errore'); return; }
         fetchItems();
     };
 

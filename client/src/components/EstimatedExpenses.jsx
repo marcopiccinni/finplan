@@ -18,16 +18,6 @@ const api = async (url, method = 'GET', body) => {
 
 const emptyForm = () => ({ date: todayStr(), amount: '', direction: 'OUT', category: '', subcategory: '', description: '', note: '' });
 
-// Next occurrence of a yearly recurring expense from today
-const nextYearlyDate = (r) => {
-    const now = new Date();
-    const m = (Number(r.month_of_year) || 1) - 1;
-    const d = Math.min(Number(r.day_of_month) || 1, 28);
-    let y = now.getFullYear();
-    if (new Date(y, m, d) < new Date(now.getFullYear(), now.getMonth(), now.getDate())) y++;
-    return `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-};
-
 export default function EstimatedExpenses() {
     const [estimates, setEstimates] = useState([]);
     const [categories, setCategories] = useState([]);
@@ -112,9 +102,10 @@ export default function EstimatedExpenses() {
     const visible = estimates.filter(e => showPast || e.date >= today.slice(0, 8) + '01');
     const pastCount = estimates.filter(e => e.date < today.slice(0, 8) + '01').length;
 
+    // Non-monthly recurring expenses (quarterly, yearly, specific months…) due in the next 12 months
     const yearlyUpcoming = useMemo(() => recurring
-        .filter(r => r.frequency === 'yearly')
-        .map(r => ({ ...r, next: nextYearlyDate(r) }))
+        .filter(r => !r.is_monthly && !r.ended)
+        .flatMap(r => (r.due_next_12 || []).map(m => ({ ...r, next: `${m}-${String(Math.min(r.day_of_month || 1, 28)).padStart(2, '0')}`, amount: r.effective_amount })))
         .sort((a, b) => a.next.localeCompare(b.next)), [recurring]);
 
     // Next 12 months: net effect of estimates (+ yearly recurring) per month
@@ -201,7 +192,7 @@ export default function EstimatedExpenses() {
                 </p>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(48px, 1fr))', gap: '0.4rem', overflowX: 'auto', alignItems: 'end' }}>
                     {months.map(m => (
-                        <div key={m.key} style={{ textAlign: 'center', fontSize: '0.72rem' }} title={`Entrate stimate ${eur(m.inn)}\nUscite stimate ${eur(m.out)}\nRicorrenti annuali ${eur(m.yearly)}`}>
+                        <div key={m.key} style={{ textAlign: 'center', fontSize: '0.72rem' }} title={`Entrate stimate ${eur(m.inn)}\nUscite stimate ${eur(m.out)}\nRicorrenti non mensili ${eur(m.yearly)}`}>
                             <div style={{ height: '70px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center', gap: '3px' }}>
                                 <div style={{ width: '10px', height: `${(m.inn / maxAbs) * 70}px`, background: 'var(--accent-green)', borderRadius: '3px 3px 0 0' }} />
                                 <div style={{ width: '10px', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
@@ -219,7 +210,7 @@ export default function EstimatedExpenses() {
                 <div className="muted" style={{ fontSize: '0.75rem', marginTop: '0.5rem', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
                     <span><span style={{ color: 'var(--accent-green)' }}>■</span> entrate stimate</span>
                     <span><span style={{ color: 'var(--accent-red)' }}>■</span> uscite stimate</span>
-                    <span><span style={{ color: 'var(--accent-purple)' }}>■</span> ricorrenti annuali</span>
+                    <span><span style={{ color: 'var(--accent-purple)' }}>■</span> ricorrenti non mensili</span>
                 </div>
             </div>
 
@@ -302,18 +293,19 @@ export default function EstimatedExpenses() {
             {/* Yearly recurring (read-only, managed in Spese Ricorrenti) */}
             {yearlyUpcoming.length > 0 && (
                 <div className="glass-panel" style={{ padding: '1.5rem' }}>
-                    <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}><CalendarClock size={20} /> Ricorrenti annuali in arrivo</h3>
+                    <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}><CalendarClock size={20} /> Ricorrenti non mensili in arrivo (12 mesi)</h3>
                     <p className="muted" style={{ marginTop: 0, fontSize: '0.85rem' }}>
-                        Già incluse nella proiezione nel loro mese di fatturazione: non serve aggiungerle come stime. Si modificano in <strong>Spese Ricorrenti</strong>.
+                        Trimestrali, annuali, mesi specifici… Già incluse nella proiezione nel loro mese: non serve aggiungerle come stime. Si modificano in <strong>Spese Ricorrenti</strong>.
                     </p>
                     <div className="table-wrap">
                         <table className="data-table">
-                            <thead><tr><th>Prossima</th><th>Nome</th><th>Categoria</th><th className="num">Importo</th></tr></thead>
+                            <thead><tr><th>Scadenza</th><th>Nome</th><th>Ricorrenza</th><th>Categoria</th><th className="num">Importo</th></tr></thead>
                             <tbody>
                                 {yearlyUpcoming.map(r => (
-                                    <tr key={r.id}>
+                                    <tr key={`${r.id}-${r.next}`}>
                                         <td>{r.next}</td>
-                                        <td>{r.name}</td>
+                                        <td>{r.name}{r.is_average ? <span className="chip blue" style={{ marginLeft: '0.3rem', fontSize: '0.65rem' }}>media</span> : null}</td>
+                                        <td className="muted">{r.schedule_text}</td>
                                         <td>{r.category}{r.subcategory ? ` › ${r.subcategory}` : ''}</td>
                                         <td className="num neg">{eur(r.amount)}</td>
                                     </tr>
